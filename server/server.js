@@ -3,7 +3,7 @@ import cors from 'cors';
 import mongoose from 'mongoose';
 import { translateDbError } from './errors.js';
 import { Author } from './models/Author.js';
-import { Book } from './models/Book.js';
+import { Book, GENRES } from './models/Book.js';
 
 const PORT = process.env.PORT || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
@@ -17,7 +17,8 @@ function logger(req, res, next) {
 }
 
 app.use(logger);
-app.use(cors({ origin: CLIENT_ORIGIN }));
+// exposedHeaders lets the browser's JavaScript read X-Total-Count (needed for paging).
+app.use(cors({ origin: CLIENT_ORIGIN, exposedHeaders: ['X-Total-Count'] }));
 app.use(express.json());
 
 // ---------- Helpers ----------
@@ -137,8 +138,107 @@ async function checkAuthor(data) {
   return null;
 }
 
+const SORT_FIELDS = ['title', 'year', 'rating', 'createdAt'];
+const MAX_LIMIT = 50;
+const DEFAULT_LIMIT = 10;
+
+// Escapes characters that have a special meaning in a regular expression, so "c++" or "a.b" are searched literally.
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function parsePositiveInteger(value) {
+  return /^[1-9]\d*$/.test(value) ? Number(value) : null;
+}
+
+// Checks the query string of GET /api/books and turns it into a MongoDB filter, sort and paging values.
+// Returns { errors } when something is invalid.
+function parseBookQuery(query) {
+  const errors = [];
+
+  for (const [name, value] of Object.entries(query)) {
+    if (Array.isArray(value)) {
+      errors.push(`Query parameter "${name}" must not be repeated.`);
+    }
+  }
+  if (errors.length > 0) return { errors };
+
+  const filter = {};
+
+  if (query.genre !== undefined) {
+    if (GENRES.includes(query.genre)) filter.genre = query.genre;
+    else errors.push(`genre must be one of: ${GENRES.join(', ')}.`);
+  }
+
+  if (query.read !== undefined) {
+    if (query.read === 'true' || query.read === 'false') filter.read = query.read === 'true';
+    else errors.push('read must be true or false.');
+  }
+
+  if (query.author !== undefined) {
+    if (isValidId(query.author)) filter.author = query.author;
+    else errors.push('author must be a valid author id.');
+  }
+
+  if (query.tag !== undefined) {
+    const tag = query.tag.trim().toLowerCase();
+    if (tag.length >= 1 && tag.length <= 20) filter.tags = tag;
+    else errors.push('tag must be 1 to 20 characters long.');
+  }
+
+  if (query.q !== undefined && query.q.trim() !== '') {
+    filter.title = { $regex: escapeRegex(query.q.trim()), $options: 'i' };
+  }
+
+  const sortField = query.sort ?? 'createdAt';
+  if (!SORT_FIELDS.includes(sortField)) {
+    errors.push(`sort must be one of: ${SORT_FIELDS.join(', ')}.`);
+  }
+
+  const order = query.order ?? 'asc';
+  if (order !== 'asc' && order !== 'desc') {
+    errors.push('order must be asc or desc.');
+  }
+
+  const limit = query.limit === undefined ? DEFAULT_LIMIT : parsePositiveInteger(query.limit);
+  if (limit === null || limit > MAX_LIMIT) {
+    errors.push(`limit must be an integer from 1 to ${MAX_LIMIT}.`);
+  }
+
+  const page = query.page === undefined ? 1 : parsePositiveInteger(query.page);
+  if (page === null) {
+    errors.push('page must be a positive integer.');
+  }
+
+  if (errors.length > 0) return { errors };
+
+  const direction = order === 'desc' ? -1 : 1;
+  // _id as a second key keeps the order stable, so no book appears on two pages.
+  const sort = { [sortField]: direction, _id: direction };
+
+  return { filter, sort, limit, skip: (page - 1) * limit };
+}
+
 app.get('/api/books', async (req, res) => {
-  const books = await Book.find().populate('author', AUTHOR_SUMMARY).sort({ createdAt: 1 });
+  const parsed = parseBookQuery(req.query);
+  if (parsed.errors) {
+    return res.status(400).json({ error: 'Invalid query parameters.', details: parsed.errors });
+  }
+
+  const { filter, sort, limit, skip } = parsed;
+
+  // The page and the total count (same filter, no paging) are fetched at the same time.
+  const [books, total] = await Promise.all([
+    Book.find(filter)
+      .collation({ locale: 'en' })
+      .sort(sort)
+      .skip(skip)
+      .limit(limit)
+      .populate('author', AUTHOR_SUMMARY),
+    Book.countDocuments(filter),
+  ]);
+
+  res.set('X-Total-Count', String(total));
   res.json(books);
 });
 
