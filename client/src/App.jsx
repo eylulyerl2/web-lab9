@@ -5,7 +5,7 @@ import BookList from './components/BookList.jsx';
 import BookForm from './components/BookForm.jsx';
 import StatsPanel from './components/StatsPanel.jsx';
 
-const INITIAL_FILTERS = { q: '', genre: '', read: '', sort: '', order: 'asc' };
+const INITIAL_FILTERS = { q: '', genre: '', read: '', sort: 'createdAt', order: 'asc' };
 
 function App() {
   const [filters, setFilters] = useState(INITIAL_FILTERS);
@@ -25,7 +25,7 @@ function App() {
     const controller = new AbortController();
 
     getBooks(filters, controller.signal)
-      .then((data) => setList({ key: requestKey, error: null, books: data.books }))
+      .then(({ books }) => setList({ key: requestKey, error: null, books }))
       .catch((error) => {
         if (error.name === 'AbortError') return;
         setList({ key: requestKey, error: error.message, books: [] });

@@ -13,7 +13,7 @@ function Filters({ filters, onChange }) {
           type="search"
           value={filters.q}
           onChange={(event) => update('q', event.target.value)}
-          placeholder="Title or author"
+          placeholder="Title"
         />
       </label>
 
@@ -41,9 +41,8 @@ function Filters({ filters, onChange }) {
       <label>
         Sort by
         <select value={filters.sort} onChange={(event) => update('sort', event.target.value)}>
-          <option value="">Default (id)</option>
+          <option value="createdAt">Date added</option>
           <option value="title">Title</option>
-          <option value="author">Author</option>
           <option value="year">Year</option>
           <option value="rating">Rating</option>
         </select>

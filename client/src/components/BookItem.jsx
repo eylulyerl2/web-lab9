@@ -4,7 +4,7 @@ function BookItem({ book, busy, onToggleRead, onRate, onEdit, onDelete }) {
       <div className="book-info">
         <strong>{book.title}</strong>
         <span>
-          {book.author} · {book.year} · {book.genre}
+          {book.author?.name ?? 'Unknown author'} · {book.year} · {book.genre}
         </span>
       </div>
 
