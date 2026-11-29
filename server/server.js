@@ -4,6 +4,8 @@ import mongoose from 'mongoose';
 import * as store from './booksStore.js';
 import { parseId, pickBookFields, isJsonObject, validateBook, validateQuery } from './validate.js';
 import { translateDbError } from './errors.js';
+import { Author } from './models/Author.js';
+import { Book } from './models/Book.js';
 
 const PORT = process.env.PORT || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
@@ -45,6 +47,90 @@ function sortBooks(books, sort, order) {
     return direction * compare(a, b) || a.id - b.id;
   });
 }
+
+// ---------- Helpers ----------
+
+// mongoose.isObjectIdOrHexString accepts only real ObjectIds and 24-character hex strings.
+// (mongoose.isValidObjectId would also accept any 12-character string, such as "aaaaaaaaaaaa".)
+function isValidId(id) {
+  return mongoose.isObjectIdOrHexString(id);
+}
+
+// Copies only the allowed fields that are present in the body. Everything else (including "id") is ignored.
+function pickFields(body, fields) {
+  const source = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  return Object.fromEntries(fields.filter((field) => field in source).map((field) => [field, source[field]]));
+}
+
+const AUTHOR_FIELDS = ['name', 'born'];
+
+// ---------- Authors ----------
+
+app.get('/api/authors', async (req, res) => {
+  const authors = await Author.find().sort({ name: 1 }).collation({ locale: 'en' });
+  res.json(authors);
+});
+
+app.get('/api/authors/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: `"${id}" is not a valid author id.` });
+  }
+
+  const author = await Author.findById(id);
+  if (!author) {
+    return res.status(404).json({ error: `Author with id ${id} not found.` });
+  }
+
+  res.json(author);
+});
+
+app.post('/api/authors', async (req, res) => {
+  const author = await Author.create(pickFields(req.body, AUTHOR_FIELDS));
+  res.status(201).location(`/api/authors/${author.id}`).json(author);
+});
+
+app.patch('/api/authors/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: `"${id}" is not a valid author id.` });
+  }
+
+  // find -> change -> save(), so every schema validator runs on the whole document.
+  const author = await Author.findById(id);
+  if (!author) {
+    return res.status(404).json({ error: `Author with id ${id} not found.` });
+  }
+
+  author.set(pickFields(req.body, AUTHOR_FIELDS));
+  await author.save();
+  res.json(author);
+});
+
+app.delete('/api/authors/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: `"${id}" is not a valid author id.` });
+  }
+
+  const author = await Author.findById(id);
+  if (!author) {
+    return res.status(404).json({ error: `Author with id ${id} not found.` });
+  }
+
+  // Referential integrity: MongoDB does not stop us from deleting an author who still has books.
+  const bookCount = await Book.countDocuments({ author: author._id });
+  if (bookCount > 0) {
+    return res.status(409).json({
+      error: `Cannot delete "${author.name}": the author still has ${bookCount} book(s).`,
+    });
+  }
+
+  await author.deleteOne();
+  res.status(204).end();
+});
+
+// ---------- Books ----------
 
 // Shared checks for routes with :id. Sends the error response and returns null when the id is bad.
 async function findBookOrRespond(req, res) {
