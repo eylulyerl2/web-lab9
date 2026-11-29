@@ -3,6 +3,7 @@ import cors from 'cors';
 import mongoose from 'mongoose';
 import * as store from './booksStore.js';
 import { parseId, pickBookFields, isJsonObject, validateBook, validateQuery } from './validate.js';
+import { translateDbError } from './errors.js';
 
 const PORT = process.env.PORT || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
@@ -197,6 +198,13 @@ app.use((err, req, res, next) => {
     return res.status(400).json({ error: 'Malformed JSON in request body.' });
   }
 
+  // ValidationError, CastError and duplicate keys become 400 or 409.
+  const translated = translateDbError(err);
+  if (translated && !res.headersSent) {
+    return res.status(translated.status).json(translated.body);
+  }
+
+  // Anything else is a real server error.
   console.error(err);
 
   if (res.headersSent) {
