@@ -320,26 +320,36 @@ app.delete('/api/books/:id', async (req, res) => {
   res.status(204).end();
 });
 
+// Statistics are computed by MongoDB itself with two aggregation pipelines, on every request.
+// Both run at the same time: one for the totals, one for the number of books per genre.
 app.get('/api/stats', async (req, res) => {
-  const books = await Book.find({}, { read: 1, rating: 1, genre: 1 });
-  const readCount = books.filter((book) => book.read).length;
-  const ratings = books.filter((book) => book.rating !== null).map((book) => book.rating);
-  const averageRating =
-    ratings.length === 0
-      ? null
-      : Math.round((ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length) * 10) / 10;
+  const [totalsResult, genreGroups] = await Promise.all([
+    Book.aggregate([
+      {
+        $group: {
+          _id: null,
+          total: { $sum: 1 },
+          read: { $sum: { $cond: ['$read', 1, 0] } },
+          // $avg ignores null, so unrated books do not count.
+          averageRating: { $avg: '$rating' },
+        },
+      },
+    ]),
+    Book.aggregate([
+      { $group: { _id: '$genre', count: { $sum: 1 } } },
+      { $sort: { count: -1, _id: 1 } },
+    ]),
+  ]);
 
-  const byGenre = books.reduce(
-    (counts, book) => ({ ...counts, [book.genre]: (counts[book.genre] ?? 0) + 1 }),
-    {}
-  );
+  // With no books, $group returns no document at all.
+  const totals = totalsResult[0] ?? { total: 0, read: 0, averageRating: null };
 
   res.json({
-    total: books.length,
-    read: readCount,
-    unread: books.length - readCount,
-    averageRating,
-    byGenre,
+    total: totals.total,
+    read: totals.read,
+    unread: totals.total - totals.read,
+    averageRating: totals.averageRating === null ? null : Math.round(totals.averageRating * 10) / 10,
+    byGenre: Object.fromEntries(genreGroups.map((group) => [group._id, group.count])),
   });
 });
 
