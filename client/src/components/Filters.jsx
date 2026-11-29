@@ -1,6 +1,6 @@
 import { GENRES } from '../genres.js';
 
-function Filters({ filters, onChange }) {
+function Filters({ filters, authors, onChange }) {
   function update(name, value) {
     onChange({ ...filters, [name]: value });
   }
@@ -35,6 +35,18 @@ function Filters({ filters, onChange }) {
           <option value="">All books</option>
           <option value="true">Read</option>
           <option value="false">Unread</option>
+        </select>
+      </label>
+
+      <label>
+        Author
+        <select value={filters.author} onChange={(event) => update('author', event.target.value)}>
+          <option value="">All authors</option>
+          {authors.map((author) => (
+            <option key={author.id} value={author.id}>
+              {author.name}
+            </option>
+          ))}
         </select>
       </label>
 

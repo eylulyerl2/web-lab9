@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react';
 import { createBook, deleteBook, getBooks, getStats, replaceBook, updateBook } from './api/books.js';
+import { getAuthors } from './api/authors.js';
 import Filters from './components/Filters.jsx';
 import BookList from './components/BookList.jsx';
 import BookForm from './components/BookForm.jsx';
 import StatsPanel from './components/StatsPanel.jsx';
 
-const INITIAL_FILTERS = { q: '', genre: '', read: '', sort: 'createdAt', order: 'asc' };
+const INITIAL_FILTERS = { q: '', genre: '', read: '', author: '', sort: 'createdAt', order: 'asc' };
 
 function App() {
   const [filters, setFilters] = useState(INITIAL_FILTERS);
   const [list, setList] = useState({ key: null, error: null, books: [] });
   const [stats, setStats] = useState({ data: null, error: null });
+  const [authors, setAuthors] = useState({ data: [], error: null });
   const [refreshKey, setRefreshKey] = useState(0);
   const [editingBook, setEditingBook] = useState(null);
   const [busyId, setBusyId] = useState(null);
@@ -44,6 +46,20 @@ function App() {
       .catch((error) => {
         if (error.name === 'AbortError') return;
         setStats({ data: null, error: error.message });
+      });
+
+    return () => controller.abort();
+  }, [refreshKey]);
+
+  // Load the authors (for the selects) on start and after every successful change.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    getAuthors(controller.signal)
+      .then((data) => setAuthors({ data, error: null }))
+      .catch((error) => {
+        if (error.name === 'AbortError') return;
+        setAuthors({ data: [], error: error.message });
       });
 
     return () => controller.abort();
@@ -104,7 +120,8 @@ function App() {
 
       <main className="layout">
         <section className="books">
-          <Filters filters={filters} onChange={setFilters} />
+          <Filters filters={filters} authors={authors.data} onChange={setFilters} />
+          {authors.error && <p className="error">Could not load authors: {authors.error}</p>}
           {actionError && <p className="error">{actionError}</p>}
           <BookList
             loading={loading}
@@ -123,11 +140,12 @@ function App() {
             <BookForm
               key={editingBook.id}
               book={editingBook}
+              authors={authors.data}
               onSubmit={handleReplace}
               onCancel={() => setEditingBook(null)}
             />
           ) : (
-            <BookForm key="new" onSubmit={handleCreate} />
+            <BookForm key="new" authors={authors.data} onSubmit={handleCreate} />
           )}
         </aside>
       </main>

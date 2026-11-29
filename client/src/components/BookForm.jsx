@@ -14,7 +14,7 @@ function toFormValues(book) {
   if (!book) return EMPTY_FORM;
   return {
     title: book.title,
-    author: book.author,
+    author: book.author?.id ?? '',
     year: String(book.year),
     genre: book.genre,
     read: book.read,
@@ -22,7 +22,7 @@ function toFormValues(book) {
   };
 }
 
-function BookForm({ book, onSubmit, onCancel }) {
+function BookForm({ book, authors, onSubmit, onCancel }) {
   const [values, setValues] = useState(() => toFormValues(book));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -78,12 +78,20 @@ function BookForm({ book, onSubmit, onCancel }) {
 
       <label>
         Author
-        <input
+        <select
           value={values.author}
           onChange={(event) => update('author', event.target.value)}
           required
-          maxLength={100}
-        />
+        >
+          <option value="" disabled>
+            Choose an author
+          </option>
+          {authors.map((author) => (
+            <option key={author.id} value={author.id}>
+              {author.name}
+            </option>
+          ))}
+        </select>
       </label>
 
       <label>
