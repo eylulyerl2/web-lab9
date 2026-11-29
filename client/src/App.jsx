@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { createBook, deleteBook, getBooks, getStats, replaceBook, updateBook } from './api/books.js';
-import { getAuthors } from './api/authors.js';
+import { createAuthor, deleteAuthor, getAuthors } from './api/authors.js';
 import Filters from './components/Filters.jsx';
 import BookList from './components/BookList.jsx';
 import BookForm from './components/BookForm.jsx';
 import StatsPanel from './components/StatsPanel.jsx';
+import AuthorPanel from './components/AuthorPanel.jsx';
 
 const INITIAL_FILTERS = { q: '', genre: '', read: '', author: '', sort: 'createdAt', order: 'asc' };
 
@@ -80,6 +81,20 @@ function App() {
     refresh();
   }
 
+  async function handleCreateAuthor(author) {
+    await createAuthor(author);
+    refresh();
+  }
+
+  async function handleDeleteAuthor(author) {
+    await deleteAuthor(author.id);
+    // Do not keep filtering by an author who no longer exists.
+    if (filters.author === author.id) {
+      setFilters({ ...filters, author: '' });
+    }
+    refresh();
+  }
+
   async function runAction(book, action) {
     setBusyId(book.id);
     setActionError(null);
@@ -135,7 +150,7 @@ function App() {
           />
         </section>
 
-        <aside>
+        <aside className="sidebar">
           {editingBook ? (
             <BookForm
               key={editingBook.id}
@@ -147,6 +162,7 @@ function App() {
           ) : (
             <BookForm key="new" authors={authors.data} onSubmit={handleCreate} />
           )}
+          <AuthorPanel authors={authors.data} onCreate={handleCreateAuthor} onDelete={handleDeleteAuthor} />
         </aside>
       </main>
     </div>
