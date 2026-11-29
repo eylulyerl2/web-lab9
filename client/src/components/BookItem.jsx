@@ -6,6 +6,13 @@ function BookItem({ book, busy, onToggleRead, onRate, onEdit, onDelete }) {
         <span>
           {book.author?.name ?? 'Unknown author'} · {book.year} · {book.genre}
         </span>
+        {book.tags.length > 0 && (
+          <ul className="tags">
+            {book.tags.map((tag) => (
+              <li key={tag}>{tag}</li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <div className="book-actions">

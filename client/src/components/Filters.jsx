@@ -51,6 +51,16 @@ function Filters({ filters, authors, onChange }) {
       </label>
 
       <label>
+        Tag
+        <input
+          type="search"
+          value={filters.tag}
+          onChange={(event) => update('tag', event.target.value)}
+          placeholder="e.g. classic"
+        />
+      </label>
+
+      <label>
         Sort by
         <select value={filters.sort} onChange={(event) => update('sort', event.target.value)}>
           <option value="createdAt">Date added</option>

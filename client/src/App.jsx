@@ -7,7 +7,7 @@ import BookForm from './components/BookForm.jsx';
 import StatsPanel from './components/StatsPanel.jsx';
 import AuthorPanel from './components/AuthorPanel.jsx';
 
-const INITIAL_FILTERS = { q: '', genre: '', read: '', author: '', sort: 'createdAt', order: 'asc' };
+const INITIAL_FILTERS = { q: '', genre: '', read: '', author: '', tag: '', sort: 'createdAt', order: 'asc' };
 
 function App() {
   const [filters, setFilters] = useState(INITIAL_FILTERS);

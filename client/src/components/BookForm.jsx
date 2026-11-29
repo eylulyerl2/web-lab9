@@ -8,7 +8,17 @@ const EMPTY_FORM = {
   genre: 'fiction',
   read: false,
   rating: '',
+  tags: '',
 };
+
+// "Classic, Sci-Fi , classic, " -> ["classic", "sci-fi"]: empty parts and duplicates are removed.
+function parseTags(text) {
+  const tags = text
+    .split(',')
+    .map((tag) => tag.trim().toLowerCase())
+    .filter((tag) => tag !== '');
+  return [...new Set(tags)];
+}
 
 function toFormValues(book) {
   if (!book) return EMPTY_FORM;
@@ -19,6 +29,7 @@ function toFormValues(book) {
     genre: book.genre,
     read: book.read,
     rating: book.rating === null ? '' : String(book.rating),
+    tags: book.tags.join(', '),
   };
 }
 
@@ -48,6 +59,7 @@ function BookForm({ book, authors, onSubmit, onCancel }) {
       genre: values.genre,
       read: values.read,
       rating: values.rating === '' ? null : Number(values.rating),
+      tags: parseTags(values.tags),
     };
 
     try {
@@ -138,6 +150,15 @@ function BookForm({ book, authors, onSubmit, onCancel }) {
             </option>
           ))}
         </select>
+      </label>
+
+      <label>
+        Tags (comma-separated, at most 5)
+        <input
+          value={values.tags}
+          onChange={(event) => update('tags', event.target.value)}
+          placeholder="classic, sci-fi"
+        />
       </label>
 
       {error && <p className="error">{error}</p>}
