@@ -6,12 +6,15 @@ import BookList from './components/BookList.jsx';
 import BookForm from './components/BookForm.jsx';
 import StatsPanel from './components/StatsPanel.jsx';
 import AuthorPanel from './components/AuthorPanel.jsx';
+import Pagination from './components/Pagination.jsx';
 
 const INITIAL_FILTERS = { q: '', genre: '', read: '', author: '', tag: '', sort: 'createdAt', order: 'asc' };
+const PAGE_SIZE = 5;
 
 function App() {
   const [filters, setFilters] = useState(INITIAL_FILTERS);
-  const [list, setList] = useState({ key: null, error: null, books: [] });
+  const [page, setPage] = useState(1);
+  const [list, setList] = useState({ key: null, error: null, books: [], total: 0 });
   const [stats, setStats] = useState({ data: null, error: null });
   const [authors, setAuthors] = useState({ data: [], error: null });
   const [refreshKey, setRefreshKey] = useState(0);
@@ -19,24 +22,30 @@ function App() {
   const [busyId, setBusyId] = useState(null);
   const [actionError, setActionError] = useState(null);
 
-  // Identifies the request that matches the current filters and refresh count.
-  const requestKey = `${JSON.stringify(filters)}#${refreshKey}`;
+  // Identifies the request that matches the current filters, page and refresh count.
+  const requestKey = `${JSON.stringify(filters)}#${page}#${refreshKey}`;
   const loading = list.key !== requestKey;
 
-  // Load the list whenever the filters change or after a successful change.
+  // Load the list whenever the filters or the page change, or after a successful change.
   useEffect(() => {
     const controller = new AbortController();
 
-    getBooks(filters, controller.signal)
-      .then(({ books }) => setList({ key: requestKey, error: null, books }))
+    getBooks({ ...filters, page, limit: PAGE_SIZE }, controller.signal)
+      .then(({ books, total }) => {
+        setList({ key: requestKey, error: null, books, total });
+        // The page became empty (for example after deleting its last book): go back to the last page.
+        if (books.length === 0 && total > 0 && page > 1) {
+          setPage(Math.ceil(total / PAGE_SIZE));
+        }
+      })
       .catch((error) => {
         if (error.name === 'AbortError') return;
-        setList({ key: requestKey, error: error.message, books: [] });
+        setList({ key: requestKey, error: error.message, books: [], total: 0 });
       });
 
     // Cancel the old request so a slow, stale response can never overwrite a newer one.
     return () => controller.abort();
-  }, [filters, refreshKey, requestKey]);
+  }, [filters, page, refreshKey, requestKey]);
 
   // Load the statistics on start and after every successful change.
   useEffect(() => {
@@ -66,6 +75,12 @@ function App() {
     return () => controller.abort();
   }, [refreshKey]);
 
+  // New filters give a new result, so start again on the first page.
+  function handleFiltersChange(nextFilters) {
+    setFilters(nextFilters);
+    setPage(1);
+  }
+
   function refresh() {
     setRefreshKey((key) => key + 1);
   }
@@ -90,7 +105,7 @@ function App() {
     await deleteAuthor(author.id);
     // Do not keep filtering by an author who no longer exists.
     if (filters.author === author.id) {
-      setFilters({ ...filters, author: '' });
+      handleFiltersChange({ ...filters, author: '' });
     }
     refresh();
   }
@@ -135,7 +150,7 @@ function App() {
 
       <main className="layout">
         <section className="books">
-          <Filters filters={filters} authors={authors.data} onChange={setFilters} />
+          <Filters filters={filters} authors={authors.data} onChange={handleFiltersChange} />
           {authors.error && <p className="error">Could not load authors: {authors.error}</p>}
           {actionError && <p className="error">{actionError}</p>}
           <BookList
@@ -148,6 +163,15 @@ function App() {
             onEdit={setEditingBook}
             onDelete={handleDelete}
           />
+          {!list.error && list.total > 0 && (
+            <Pagination
+              page={page}
+              total={list.total}
+              pageSize={PAGE_SIZE}
+              disabled={loading}
+              onPageChange={setPage}
+            />
+          )}
         </section>
 
         <aside className="sidebar">
