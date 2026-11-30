@@ -175,3 +175,376 @@ In a book, `author` is populated as `{ "id": "...", "name": "..." }`.
 Parameters can be combined. An invalid or repeated parameter (`?genre=fiction&genre=history`) is a `400`. The body is always an array of books; the total number of matching books (same filter, before paging) is sent in the `X-Total-Count` header. The page and the count are fetched at the same time with `Promise.all`. The server sets `exposedHeaders: ['X-Total-Count']` in the CORS options, because otherwise the browser would not let the client's JavaScript read this header.
 
 **Where do books without a rating appear when sorting by `rating`?** MongoDB sorts `null` before every number. So with `sort=rating&order=asc` the unrated books come **first**, and with `order=desc` they come **last**. I kept this database behaviour: in the descending order, which is the useful one ("best rated first"), the unrated books are at the end, and a second sort key (`_id`) keeps the order stable between pages.
+
+## Testing Evidence
+
+All requests were sent with `curl.exe --include` in PowerShell against the running server (`npm start`, after `npm run seed`). Before the requests, the ids were read into PowerShell variables, so they did not have to be copied by hand:
+
+```powershell
+$authors = curl.exe -s http://localhost:3000/api/authors | ConvertFrom-Json
+$asimov  = ($authors | Where-Object name -eq "Isaac Asimov").id
+$orwell  = ($authors | Where-Object name -eq "George Orwell").id
+$herbert = ($authors | Where-Object name -eq "Frank Herbert").id
+$books = curl.exe -s "http://localhost:3000/api/books?limit=50" | ConvertFrom-Json
+$dune = ($books | Where-Object title -eq "Dune").id
+"asimov=$asimov orwell=$orwell herbert=$herbert dune=$dune"
+```
+
+```
+asimov=6b0d6d0d0143e3f44b9da651 orwell=6b0d6d0d0143e3f44b9da64c herbert=6b0d6d0d0143e3f44b9da64d dune=6b0d6d0d0143e3f44b9da657
+```
+
+Before requests 13 and 14: `$foundation = (curl.exe -s "http://localhost:3000/api/books?q=foundation" | ConvertFrom-Json).id` gave `6b0d6d6694951b8af58c3c45` (the id from the `Location` header of request 4).
+
+### 1. `GET /api/stats` – before a change (200)
+
+```
+> curl.exe --include http://localhost:3000/api/stats
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 99
+ETag: W/"63-K39LvhivnIxP8GPg/iDElHidxPM"
+Date: Mon, 30 Nov 2026 12:34:24 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"total":8,"read":5,"unread":3,"averageRating":4.2,"byGenre":{"fantasy":3,"fiction":3,"science":2}}
+```
+
+### 2. List with three query parameters and `X-Total-Count` (200)
+
+`genre=fiction`, sorted by `year` descending, page size 2. The body has **2** books, but `X-Total-Count: 3` is the number of all fiction books (same filter, before paging).
+
+```
+> curl.exe --include "http://localhost:3000/api/books?genre=fiction&sort=year&order=desc&limit=2"
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+X-Total-Count: 3
+Content-Type: application/json; charset=utf-8
+Content-Length: 566
+ETag: W/"236-zY0H5bX/qhtnEkrBGI/GFetX12k"
+Date: Mon, 30 Nov 2026 12:34:32 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+[{"title":"Dune","author":{"name":"Frank Herbert","id":"6b0d6d0d0143e3f44b9da64d"},"year":1965,"genre":"fiction","read":false,"rating":null,"tags":["sci-fi","classic"],"createdAt":"2026-11-30T12:33:17.426Z","updatedAt":"2026-11-30T12:33:17.426Z","id":"6b0d6d0d0143e3f44b9da657"},{"title":"1984","author":{"name":"George Orwell","id":"6b0d6d0d0143e3f44b9da64c"},"year":1949,"genre":"fiction","read":true,"rating":4,"tags":["dystopia","classic","politics"],"createdAt":"2026-11-30T12:33:17.425Z","updatedAt":"2026-11-30T12:33:17.425Z","id":"6b0d6d0d0143e3f44b9da655"}]
+```
+
+### 3. One book with the populated author (200)
+
+In the database `author` is only an ObjectId; `populate` replaces it with `{ name, id }`.
+
+```
+> curl.exe --include "http://localhost:3000/api/books/$dune"
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 277
+ETag: W/"115-lB3X/J3vpDHF5YAz5V2r8SeDvbo"
+Date: Mon, 30 Nov 2026 12:34:40 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"title":"Dune","author":{"name":"Frank Herbert","id":"6b0d6d0d0143e3f44b9da64d"},"year":1965,"genre":"fiction","read":false,"rating":null,"tags":["sci-fi","classic"],"createdAt":"2026-11-30T12:33:17.426Z","updatedAt":"2026-11-30T12:33:17.426Z","id":"6b0d6d0d0143e3f44b9da657"}
+```
+
+### 4. Create a book (201 with `Location`)
+
+The body is built with `ConvertTo-Json` so the author id can come from a PowerShell variable. The tags `sci-fi` and `classic` are stored as an embedded array.
+
+```
+> [ordered]@{ title = "Foundation"; author = $asimov; year = 1951; genre = "fiction"; tags = @("sci-fi", "classic") } | ConvertTo-Json -Compress | curl.exe --include -X POST http://localhost:3000/api/books -H "Content-Type: application/json" --data-binary "@-"
+HTTP/1.1 201 Created
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Location: /api/books/6b0d6d6694951b8af58c3c45
+Content-Type: application/json; charset=utf-8
+Content-Length: 282
+ETag: W/"11a-gzI2TzK0kZE5q80MJ1+wASipp/8"
+Date: Mon, 30 Nov 2026 12:34:46 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"title":"Foundation","author":{"name":"Isaac Asimov","id":"6b0d6d0d0143e3f44b9da651"},"year":1951,"genre":"fiction","read":false,"rating":null,"tags":["sci-fi","classic"],"createdAt":"2026-11-30T12:34:46.817Z","updatedAt":"2026-11-30T12:34:46.817Z","id":"6b0d6d6694951b8af58c3c45"}
+```
+
+### 5. `GET /api/stats` – after the change (200)
+
+`total` went from 8 to 9, `unread` from 3 to 4 and `fiction` from 3 to 4. The values are computed by MongoDB on every request.
+
+```
+> curl.exe --include http://localhost:3000/api/stats
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 99
+ETag: W/"63-+9/HsuBpYY0harB1iVbD1xrRVhc"
+Date: Mon, 30 Nov 2026 12:34:52 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"total":9,"read":5,"unread":4,"averageRating":4.2,"byGenre":{"fiction":4,"fantasy":3,"science":2}}
+```
+
+### 6. Invalid body (400 with `details`)
+
+One message per failing field, all coming from the Mongoose schema.
+
+```
+> [ordered]@{ title = ""; author = $asimov; year = 3000; genre = "poetry"; tags = @("a", "b", "c", "d", "e", "f") } | ConvertTo-Json -Compress | curl.exe --include -X POST http://localhost:3000/api/books -H "Content-Type: application/json" --data-binary "@-"
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 226
+ETag: W/"e2-BqeMA0881JSQS3ZPf9w5qTSZmUE"
+Date: Mon, 30 Nov 2026 12:35:00 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Validation failed.","details":["title is required.","year must be an integer between 1000 and 2026.","genre must be one of: fiction, non-fiction, science, history, fantasy, other.","a book can have at most 5 tags."]}
+```
+
+### 7. A rating for a book that is not read (400)
+
+Only `rating` is sent. The route uses find → change → `save()`, so the whole book is validated and the rating validator sees `read: false`.
+
+```
+> '{"rating":5}' | curl.exe --include -X PATCH "http://localhost:3000/api/books/$dune" -H "Content-Type: application/json" --data-binary "@-"
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 86
+ETag: W/"56-0xVEDRytSJJW5srn0Jy3eQRrkBo"
+Date: Mon, 30 Nov 2026 12:35:05 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Validation failed.","details":["rating is only allowed when read is true."]}
+```
+
+### 8. Malformed id (400)
+
+`abc` is not a valid ObjectId, so the route answers `400` without asking the database.
+
+```
+> curl.exe --include http://localhost:3000/api/books/abc
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 43
+ETag: W/"2b-rN5iyIOmJHNyE70h9n6g3V22J90"
+Date: Mon, 30 Nov 2026 12:36:10 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"\"abc\" is not a valid book id."}
+```
+
+### 9. Well-formed id that does not exist (404)
+
+`000000000000000000000000` is a valid ObjectId, but no book has it.
+
+```
+> curl.exe --include http://localhost:3000/api/books/000000000000000000000000
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 60
+ETag: W/"3c-lTZeydctDqMO4FSj2mLutq9FqPk"
+Date: Mon, 30 Nov 2026 12:36:16 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Book with id 000000000000000000000000 not found."}
+```
+
+### 10. A book with an author id that does not exist (400)
+
+```
+> '{"title":"Ghost Book","author":"000000000000000000000000","year":2000}' | curl.exe --include -X POST http://localhost:3000/api/books -H "Content-Type: application/json" --data-binary "@-"
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 56
+ETag: W/"38-5/boPuI/4z5L+y/8HyUw5vAQ2kM"
+Date: Mon, 30 Nov 2026 12:36:22 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"author must be the id of an existing author."}
+```
+
+### 11. Duplicate book (409)
+
+Same author as the seeded *Dune*, title written in lower case. The `409` comes from the unique index (error `11000`), whose collation ignores upper/lower case.
+
+```
+> [ordered]@{ title = "dune"; author = $herbert; year = 1965 } | ConvertTo-Json -Compress | curl.exe --include -X POST http://localhost:3000/api/books -H "Content-Type: application/json" --data-binary "@-"
+HTTP/1.1 409 Conflict
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 61
+ETag: W/"3d-GBnKybuWIP+OinY/nj2iyiSjGGI"
+Date: Mon, 30 Nov 2026 12:36:28 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"A book with this title and author already exists."}
+```
+
+### 12. Deleting an author who still has books (409)
+
+MongoDB would happily delete George Orwell and leave two books pointing to nothing, so the route checks it.
+
+```
+> curl.exe --include -X DELETE "http://localhost:3000/api/authors/$orwell"
+HTTP/1.1 409 Conflict
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 76
+ETag: W/"4c-cvepOL6kxcersKdNgj0sGuWLFvQ"
+Date: Mon, 30 Nov 2026 12:36:34 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Cannot delete \"George Orwell\": the author still has 2 book(s)."}
+```
+
+### 13. Delete a book (204, no body)
+
+The book created in request 4 is deleted. There is no `Content-Type` and no body.
+
+```
+> curl.exe --include -X DELETE "http://localhost:3000/api/books/$foundation"
+HTTP/1.1 204 No Content
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Date: Mon, 30 Nov 2026 12:36:39 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+```
+
+### 14. The same delete repeated (404)
+
+```
+> curl.exe --include -X DELETE "http://localhost:3000/api/books/$foundation"
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count
+Content-Type: application/json; charset=utf-8
+Content-Length: 60
+ETag: W/"3c-Fj64wkjjwxZRJEmm+QIh9ftrQ6s"
+Date: Mon, 30 Nov 2026 12:36:59 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Book with id 6b0d6d6694951b8af58c3c45 not found."}
+```
+
+## MongoDB Evidence (`mongosh` inside the container)
+
+### `db.books.findOne()`
+
+```
+> docker compose exec mongo mongosh readinglist --quiet --eval "db.books.findOne()"
+{
+  _id: ObjectId('6b0d6d0d0143e3f44b9da652'),
+  title: 'The Hobbit',
+  author: ObjectId('6b0d6d0d0143e3f44b9da64b'),
+  year: 1937,
+  genre: 'fantasy',
+  read: true,
+  rating: 5,
+  tags: [ 'classic', 'adventure' ],
+  __v: 0,
+  createdAt: ISODate('2026-11-30T12:33:17.423Z'),
+  updatedAt: ISODate('2026-11-30T12:33:17.423Z')
+}
+```
+
+A book stores its author **only as an ObjectId** (`author: ObjectId('...64b')`), which is the `_id` of J.R.R. Tolkien below: this is a **reference**. The tags are stored **inside** the book document as an array: this is **embedding**. The document still has `_id` and `__v`; the API hides them only when it turns the document into JSON (`toJSON` transform). `createdAt` and `updatedAt` are added by `timestamps: true`.
+
+### `db.authors.findOne()`
+
+```
+> docker compose exec mongo mongosh readinglist --quiet --eval "db.authors.findOne()"
+{
+  _id: ObjectId('6b0d6d0d0143e3f44b9da64b'),
+  name: 'J.R.R. Tolkien',
+  born: 1892,
+  __v: 0,
+  createdAt: ISODate('2026-11-30T12:33:17.397Z'),
+  updatedAt: ISODate('2026-11-30T12:33:17.397Z')
+}
+```
+
+The author document does not know anything about its books. That is why the API has to check with `Book.countDocuments({ author })` before deleting an author.
+
+### `db.books.getIndexes()`
+
+```
+> docker compose exec mongo mongosh readinglist --quiet --eval "db.books.getIndexes()"
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { title: 1, author: 1 },
+    name: 'title_1_author_1',
+    unique: true,
+    collation: {
+      locale: 'en',
+      caseLevel: false,
+      caseFirst: 'off',
+      strength: 2,
+      numericOrdering: false,
+      alternate: 'non-ignorable',
+      maxVariable: 'punct',
+      normalization: false,
+      backwards: false,
+      version: '57.1'
+    }
+  }
+]
+```
+
+Besides the automatic `_id_` index, there is my index `title_1_author_1`: a compound index on title and author with `unique: true`. Its collation has `strength: 2`, which compares letters without upper/lower case, so "Dune" and "dune" by the same author count as the same book (request 11). Mongoose created it from `bookSchema.index(...)` when `Book.init()` ran.
