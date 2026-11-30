@@ -548,3 +548,94 @@ The author document does not know anything about its books. That is why the API 
 ```
 
 Besides the automatic `_id_` index, there is my index `title_1_author_1`: a compound index on title and author with `unique: true`. Its collation has `strength: 2`, which compares letters without upper/lower case, so "Dune" and "dune" by the same author count as the same book (request 11). Mongoose created it from `bookSchema.index(...)` when `Book.init()` ran.
+
+## Reasoning Questions
+
+### 1. Persistence
+
+**Experiment:** I started with 8 books (`db.books.countDocuments()` → `8`). After restarting the server, `GET /api/stats` still answered `"total":8`. After `docker compose down` and `docker compose up -d` the count was still `8`. After `docker compose down -v` and `docker compose up -d` (no seed) it was `0`, and the server answered `{"total":0,"read":0,"unread":0,"averageRating":null,"byGenre":{}}`.
+
+```
+> docker compose down
+ ✔ Container readinglist-mongo Removed
+ ✔ Network assignment9_default Removed
+> docker compose up -d
+> docker compose exec mongo mongosh readinglist --quiet --eval "db.books.countDocuments()"
+8
+> docker compose down -v
+ ✔ Container readinglist-mongo   Removed
+ ✔ Network assignment9_default   Removed
+ ✔ Volume assignment9_mongo-data Removed
+> docker compose up -d
+ ✔ Volume assignment9_mongo-data Created
+> docker compose exec mongo mongosh readinglist --quiet --eval "db.books.countDocuments()"
+0
+```
+
+Restarting the server changes nothing, because the data no longer lives in the Node process but in MongoDB. `docker compose down` only removes the container; the files stay in the **named volume** `mongo-data`, which `compose.yaml` mounts at `/data/db` (`volumes: - mongo-data:/data/db`), so the new container finds them again. `down -v` also removes that volume, so `up -d` creates a new, empty one.
+
+### 2. `unique`
+
+**Experiment:** in a scratch script I created "Experiment Book" and then "experiment book" for the same author. The second `Book.create()` failed with:
+
+```
+second create failed -> name: MongoServerError | code: 11000
+message: E11000 duplicate key error collection: readinglist.books index: title_1_author_1 collation: { locale: "en", ... strength: 2, ... } dup key: { title: "CollationKey(0x3157...)", author: ObjectId('6b0d9b17c5e7a8f3e6ccfcc5') }
+```
+
+The error is a `MongoServerError` with code `11000`, not a Mongoose `ValidationError`. `unique: true` is not a validator: Mongoose only uses it to **create a unique index**, and it is MongoDB that refuses the second insert when it writes the document. This is also safer than checking first, because two requests at the same time cannot both pass. My `translateDbError()` helper recognises `err.code === 11000` and answers `409` with a message chosen from `err.keyPattern` (title → book, name → author).
+
+### 3. Update validators
+
+**Experiment:** in the same scratch script I used `findByIdAndUpdate` directly:
+
+```
+a) year 3000, no options              -> saved, year is now 3000
+b) year 3001, runValidators: true      -> ValidationError - Validation failed: year: year must be an integer between 1000 and 2026.
+c) rating 5 on an UNREAD book, no options -> saved: read = false , rating = 5
+d) rating 5 on a READ book, runValidators -> ValidationError - Validation failed: rating: rating is only allowed when read is true.
+```
+
+Without options, `findByIdAndUpdate` runs **no validators at all**, so an impossible year and a rating on an unread book were saved. With `runValidators: true` the simple rule on `year` worked, but the rating rule broke the other way: it rejected a correct change on *1984*, which **is** read. In an update validator `this` is the query, not the document, so `this.read` is unknown, and only the fields in the update are checked. With find → change → `save()`, Mongoose validates the whole document with `this` being the document, so rules that compare two fields work, whether `read`, `rating` or both are sent.
+
+### 4. Not found vs. invalid
+
+A malformed id such as `abc` can never be an ObjectId, so the request itself is wrong; a well-formed id such as `000000000000000000000000` is a correct request for a book that just does not exist. Mongoose shows the same difference (from my scratch script):
+
+```
+findById('abc')                      -> CastError - Cast to ObjectId failed for value "abc" (type string) at path "_id" for model "Book"
+findById('000000000000000000000000') -> null
+```
+
+My API checks the id with `mongoose.isObjectIdOrHexString()` before the query and answers `400` (`"abc" is not a valid book id.`), and answers `404` when the query returns `null` (requests 8 and 9 in the testing evidence). If a `CastError` still reached the error middleware, `translateDbError()` would also turn it into a `400`.
+
+### 5. Embedding vs. referencing
+
+Tags are small strings that belong only to their book, have no data or identity of their own and are always shown together with the book, so embedding them means one read and no extra query. An author is a thing of its own: many books share one author, it has its own fields (`born`) and its own routes, and if its name changes it must change for every book, so the book stores only a reference (the ObjectId) and `populate` fetches the name. I would choose differently for tags if they got their own data, for example a description or colour, a page per tag, or "rename this tag everywhere": then a separate `tags` collection with references would avoid updating every book.
+
+### 6. Integrity and `populate`
+
+**Experiment:** I commented out the `Book.countDocuments` check in `DELETE /api/authors/:id` and turned on `mongoose.set('debug', true)`. Deleting George Orwell now answered `204`, and his book *1984* came back with `"author":null`:
+
+```
+> curl.exe --include -X DELETE "http://localhost:3000/api/authors/$orwell"
+HTTP/1.1 204 No Content
+> curl.exe --include "http://localhost:3000/api/books/$nineteen"
+HTTP/1.1 200 OK
+{"title":"1984","author":null,"year":1949,"genre":"fiction","read":true,"rating":4,...}
+```
+
+MongoDB has no foreign keys, so it deleted the author and left two books pointing to an id that no longer exists; `populate` finds nothing for that id and puts `null`. The debug log shows what `populate` does for a list of books:
+
+```
+GET /api/books?limit=10
+Mongoose: books.find({}, { collation: { locale: 'en' }, sort: { createdAt: 1, _id: 1 }, skip: 0, limit: 10})
+Mongoose: books.countDocuments({}, {})
+Mongoose: authors.find({ _id: { '$in': [ ObjectId("...e602"), ObjectId("...e605"), ObjectId("...e603"), ObjectId("...e604"), ObjectId("...e606"), ObjectId("...e607") ] }}, { projection: { name: 1 } })
+```
+
+`populate` does **not** send one query per book. After the books are loaded, it collects their author ids (8 books, but only 6 different authors) and loads all of them with **one** extra `$in` query. So a list of ten books costs two queries (plus the count). The deleted author's id (`...e603`) is still in the list, because the books still point to it. After the experiment I restored `server.js` with `git checkout -- server.js` and ran `npm run seed`.
+
+### 7. Secrets and configuration
+
+The connection string is read only from `process.env.MONGODB_URI` in `server/server.js` and `server/seed.js`; the real value is in `server/.env`, which is **not committed** (it is in `.gitignore`). `server/.env.example` is committed and only shows the variable names with harmless local values, and the default in the code (`mongodb://127.0.0.1:27017/readinglist`) has no password. `compose.yaml` contains no secret either. A classmate or a hosted database (for example MongoDB Atlas) only writes a different `MONGODB_URI` into their own `.env` (or into the host's environment settings), and the same code connects to it without any change; `PORT` and `CLIENT_ORIGIN` work the same way.
