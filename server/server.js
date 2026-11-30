@@ -24,7 +24,8 @@ app.use(express.json());
 // ---------- Helpers ----------
 
 // mongoose.isObjectIdOrHexString accepts only real ObjectIds and 24-character hex strings.
-// (mongoose.isValidObjectId would also accept any 12-character string, such as "aaaaaaaaaaaa".)
+// It is stricter than mongoose.isValidObjectId, which accepts anything Mongoose can cast to an ObjectId
+// (for example a whole document). For the string ids in our URLs both give the same answer.
 function isValidId(id) {
   return mongoose.isObjectIdOrHexString(id);
 }
