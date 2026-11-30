@@ -639,3 +639,53 @@ Mongoose: authors.find({ _id: { '$in': [ ObjectId("...e602"), ObjectId("...e605"
 ### 7. Secrets and configuration
 
 The connection string is read only from `process.env.MONGODB_URI` in `server/server.js` and `server/seed.js`; the real value is in `server/.env`, which is **not committed** (it is in `.gitignore`). `server/.env.example` is committed and only shows the variable names with harmless local values, and the default in the code (`mongodb://127.0.0.1:27017/readinglist`) has no password. `compose.yaml` contains no secret either. A classmate or a hosted database (for example MongoDB Atlas) only writes a different `MONGODB_URI` into their own `.env` (or into the host's environment settings), and the same code connects to it without any change; `PORT` and `CLIENT_ORIGIN` work the same way.
+
+## Self-Study Notes
+
+### Case-insensitive uniqueness with a collation
+A normal unique index compares strings exactly, so "Dune" and "dune" would be two different books. I found two options in the MongoDB documentation: store an extra normalised field (for example `titleLower`) and put the unique index on it, or give the index a **collation**. I chose the collation, because it needs no extra field that could get out of sync:
+
+```js
+bookSchema.index({ title: 1, author: 1 }, { unique: true, collation: { locale: 'en', strength: 2 } });
+```
+
+`strength: 2` compares base letters and accents but not upper/lower case (strength 1 would also ignore accents). I tested it with request 11 ("dune" → `409`) and in the scratch script of Reasoning Question 2 (`E11000 ... dup key`), and `db.books.getIndexes()` shows the collation on the index. The same collation (`{ locale: 'en' }`) is also used when sorting by title, so "a Wizard" and "A Wizard" are sorted together.
+
+### Statistics with the aggregation pipeline
+Instead of loading every book into Node and counting in JavaScript, `/api/stats` asks MongoDB to do it with `$group`. One pipeline groups all books into one group (`_id: null`) and uses `$sum: 1` for the total, `$sum: { $cond: ['$read', 1, 0] }` for the read books and `$avg: '$rating'` for the average (`$avg` ignores `null`, so unrated books do not count). A second pipeline groups by `$genre`, so only genres with at least one book appear. Both run at the same time with `Promise.all`. With an empty collection `$group` returns no document at all, so the route falls back to `{ total: 0, read: 0, averageRating: null }` (seen in Reasoning Question 1).
+
+### `mongoose.isValidObjectId` vs. `mongoose.isObjectIdOrHexString`
+The Mongoose documentation says that `isValidObjectId()` returns `true` for anything Mongoose can cast to an ObjectId ("That includes Mongoose documents, any string of length 12, and any number."), while `isObjectIdOrHexString()` only accepts `ObjectId` instances and 24-character hex strings. I tested it with the Mongoose version of this project (9.13):
+
+```
+> node --input-type=module -e "import mongoose from 'mongoose'; for (const v of ['6b0da258cc94d1e01fa67f3e', 'abc', 'aaaaaaaaaaaa', 6]) console.log(JSON.stringify(v), 'isValidObjectId:', mongoose.isValidObjectId(v), 'isObjectIdOrHexString:', mongoose.isObjectIdOrHexString(v));"
+"6b0da258cc94d1e01fa67f3e" isValidObjectId: true isObjectIdOrHexString: true
+"abc" isValidObjectId: false isObjectIdOrHexString: false
+"aaaaaaaaaaaa" isValidObjectId: false isObjectIdOrHexString: false
+6 isValidObjectId: false isObjectIdOrHexString: false
+```
+
+So in this version the 12-character string and the number are rejected by both, and the documentation is out of date on that point. The difference that remains is that `isValidObjectId()` also accepts things like a whole Mongoose document. I use `isObjectIdOrHexString()`, because it accepts exactly what can appear in a URL; I had first written the old claim in a code comment and corrected it in its own commit after this test.
+
+### Logging the queries Mongoose sends
+`mongoose.set('debug', true)` makes Mongoose print every command it sends to MongoDB, with the collection, the filter and the options (`Mongoose: books.find({}, { sort: ..., skip: 0, limit: 10 })`). At startup it also showed the `createIndex` calls for my two unique indexes. In Reasoning Question 6 it showed that `populate` sends **one** `authors.find({ _id: { $in: [...] } })` query for the whole page, not one query per book. I only turned it on for the experiment.
+
+### What `lean()` changes
+`Book.find().lean()` returns plain JavaScript objects instead of Mongoose documents. It is faster and uses less memory, but it skips everything a document does: getters, virtuals and the schema's `toJSON` transform. So with `lean()` the response would contain `_id` and `__v` instead of `id`, which the assignment lists as a common mistake. Because my routes send documents and rely on the shared `toJSON` transform (and PATCH/PUT need real documents for `save()`), I do not use `lean()`.
+
+### Reading the MongoDB logs
+`docker compose logs mongo` prints the log of the database container (`docker compose logs -f mongo` follows it live, `--tail 20` shows only the end). MongoDB writes structured JSON lines, for example when it starts ("Waiting for connections"), when a client connects or disconnects ("Connection accepted" / "Connection ended", for example each time `npm run seed` connects and disconnects) and when an index is built. It is the place to look when the server prints "Could not connect to MongoDB".
+
+## Challenges
+
+**1. I created `compose.yaml` as a folder.** I thought the "root folder" step meant a new folder and clicked "New Folder", so `compose.yaml` appeared with a `>` arrow in the Explorer. I deleted it and created it with "New File". The next `docker compose up -d` then said `empty compose file`, because I had not pasted the content yet.
+
+**2. Commands and code in the wrong place.** Once I pasted the whole `server.js` into the terminal instead of the editor; PowerShell showed `>>` and waited for more input, and Ctrl+C got me out. I also learned that `npm` commands only work in `server/` or `client/` (`npm start` in the root failed with `ENOENT: Could not read package.json`), and that `git add` paths depend on the folder: from the root it is `git add server/server.js`, inside `server/` it is `git add server.js`. With the wrong path `git commit` answered "no changes added to commit".
+
+**3. The server did not start because Docker Desktop was closed.** After I opened my computer again, the React page showed "Could not load books: Failed to fetch" everywhere. Docker Desktop was not running, so MongoDB was down, and my server printed "Could not connect to MongoDB" and exited (connect before listen). After starting Docker Desktop and running `npm run dev` again everything worked. It also showed that the client does not crash when the API is down: every part shows its own error.
+
+**4. Seeding in the server's terminal.** I ran `npm run seed` in the terminal of the server, so the server was stopped and the API was down until I started it again with `npm run dev`. Since then I use separate terminals: one for the server, one for the client and one for Git, curl, seeding and Docker.
+
+**5. The ids change after every seed.** The first time I copied the duplicate-book command literally with the placeholder `BURAYA_ID` ("PUT_ID_HERE") as the author, and got `400 "author must be the id of an existing author."` instead of the expected `409`. Copying long ObjectIds by hand was error-prone and they change after every `npm run seed`, so for the evidence I read them into PowerShell variables with `ConvertFrom-Json` and `Where-Object`, and built JSON bodies with `ConvertTo-Json -Compress`.
+
+**6. Restoring the data after experiments.** The experiments changed the data on purpose (a book with year 3000, a deleted author, an empty volume after `down -v`). After each one I ran `npm run seed`, and for the code change in Question 6 I used `git checkout -- server.js` and checked with `git status` that nothing from the experiment was left before I continued.
