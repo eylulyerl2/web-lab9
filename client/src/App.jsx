@@ -7,6 +7,7 @@ import BookForm from './components/BookForm.jsx';
 import StatsPanel from './components/StatsPanel.jsx';
 import AuthorPanel from './components/AuthorPanel.jsx';
 import Pagination from './components/Pagination.jsx';
+import ErrorMessage from './components/ErrorMessage.jsx';
 
 const INITIAL_FILTERS = { q: '', genre: '', read: '', author: '', tag: '', sort: 'createdAt', order: 'asc' };
 const PAGE_SIZE = 5;
@@ -117,7 +118,7 @@ function App() {
       await action();
       refresh();
     } catch (error) {
-      setActionError(`"${book.title}": ${error.message}`);
+      setActionError({ title: book.title, error });
     } finally {
       setBusyId(null);
     }
@@ -152,7 +153,7 @@ function App() {
         <section className="books">
           <Filters filters={filters} authors={authors.data} onChange={handleFiltersChange} />
           {authors.error && <p className="error">Could not load authors: {authors.error}</p>}
-          {actionError && <p className="error">{actionError}</p>}
+          {actionError && <ErrorMessage error={actionError.error} prefix={`"${actionError.title}": `} />}
           <BookList
             loading={loading}
             error={list.error}

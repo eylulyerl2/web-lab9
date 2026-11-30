@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { GENRES } from '../genres.js';
+import ErrorMessage from './ErrorMessage.jsx';
 
 const EMPTY_FORM = {
   title: '',
@@ -68,7 +69,8 @@ function BookForm({ book, authors, onSubmit, onCancel }) {
         setValues(EMPTY_FORM);
       }
     } catch (err) {
-      setError(err.message);
+      // Keep the whole error, so its validation details can be shown.
+      setError(err);
     } finally {
       setSubmitting(false);
     }
@@ -161,7 +163,7 @@ function BookForm({ book, authors, onSubmit, onCancel }) {
         />
       </label>
 
-      {error && <p className="error">{error}</p>}
+      <ErrorMessage error={error} />
 
       <div className="form-buttons">
         <button type="submit" disabled={submitting}>

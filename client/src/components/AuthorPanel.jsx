@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import ErrorMessage from './ErrorMessage.jsx';
 
 function AuthorPanel({ authors, onCreate, onDelete }) {
   const [name, setName] = useState('');
@@ -20,7 +21,7 @@ function AuthorPanel({ authors, onCreate, onDelete }) {
       setName('');
       setBorn('');
     } catch (err) {
-      setError(err.message);
+      setError(err);
     } finally {
       setSubmitting(false);
     }
@@ -35,7 +36,7 @@ function AuthorPanel({ authors, onCreate, onDelete }) {
       await onDelete(author);
     } catch (err) {
       // For example the 409 when the author still has books.
-      setError(err.message);
+      setError(err);
     } finally {
       setBusyId(null);
     }
@@ -59,7 +60,7 @@ function AuthorPanel({ authors, onCreate, onDelete }) {
         </button>
       </form>
 
-      {error && <p className="error">{error}</p>}
+      <ErrorMessage error={error} />
 
       <ul className="author-list">
         {authors.map((author) => (
