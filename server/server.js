@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import bcrypt from 'bcrypt';
+import jwt from 'jsonwebtoken';
 import { translateDbError } from './errors.js';
 import { Author } from './models/Author.js';
 import { Book, GENRES } from './models/Book.js';
@@ -15,6 +16,13 @@ const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readin
 // The secret that signs the login tokens. It has no default on purpose: it must come from the environment.
 const JWT_SECRET = process.env.JWT_SECRET;
 const MIN_SECRET_LENGTH = 32;
+// How long a token is valid. A plain number means seconds; otherwise a time span such as "1h" or "15m".
+const JWT_EXPIRES_IN = toExpiresIn(process.env.JWT_EXPIRES_IN || '1h');
+
+// jsonwebtoken reads a string without a unit ("3600") as milliseconds, so plain numbers are turned into seconds.
+function toExpiresIn(value) {
+  return /^\d+$/.test(value) ? Number(value) : value;
+}
 
 const app = express();
 
@@ -88,6 +96,46 @@ app.post('/api/auth/register', async (req, res) => {
 
   // toJSON removes passwordHash, so the response contains no hash.
   res.status(201).json(user);
+});
+
+// A hash of a random password, compared against when the email is unknown. Then an unknown email
+// takes as long as a wrong password, so the response time does not reveal which emails exist.
+const DUMMY_HASH = await bcrypt.hash('not-a-real-password-only-for-timing', BCRYPT_COST);
+
+// The same answer for an unknown email and for a wrong password: same status, same message, same header.
+function sendInvalidCredentials(res) {
+  res.set('WWW-Authenticate', 'Bearer');
+  return res.status(401).json({ error: 'Invalid email or password.' });
+}
+
+app.post('/api/auth/login', async (req, res) => {
+  const source = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  const errors = [];
+  if (typeof source.email !== 'string') errors.push('email must be a string.');
+  if (typeof source.password !== 'string') errors.push('password must be a string.');
+  if (errors.length > 0) {
+    return res.status(400).json({ error: 'Validation failed.', details: errors });
+  }
+
+  // Emails are stored in lower case, so the comparison is case-insensitive.
+  // passwordHash is excluded by default (select: false), so it has to be asked for here.
+  const user = await User.findOne({ email: source.email.trim().toLowerCase() }).select('+passwordHash');
+
+  // bcrypt.compare runs in both cases, so both take about the same time.
+  const passwordOk = await bcrypt.compare(source.password, user ? user.passwordHash : DUMMY_HASH);
+  if (!user || !passwordOk) {
+    return sendInvalidCredentials(res);
+  }
+
+  // The payload holds only the user's id (as "sub") and the role: no email and no hash.
+  // jwt.sign also adds "iat" (issued at) and "exp" (expiry).
+  const token = jwt.sign({ role: user.role }, JWT_SECRET, {
+    algorithm: 'HS256',
+    subject: String(user._id),
+    expiresIn: JWT_EXPIRES_IN,
+  });
+
+  res.json({ token, user });
 });
 
 // ---------- Authors ----------
