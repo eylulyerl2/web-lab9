@@ -8,6 +8,9 @@ import { Book, GENRES } from './models/Book.js';
 const PORT = process.env.PORT || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist';
+// The secret that signs the login tokens. It has no default on purpose: it must come from the environment.
+const JWT_SECRET = process.env.JWT_SECRET;
+const MIN_SECRET_LENGTH = 32;
 
 const app = express();
 
@@ -388,6 +391,13 @@ app.use((err, req, res, next) => {
 
 // Connect to MongoDB first; only start listening when the database is reachable.
 async function start() {
+  // Refuse to start without a strong enough JWT secret (the secret itself is never logged).
+  if (!JWT_SECRET || JWT_SECRET.length < MIN_SECRET_LENGTH) {
+    console.error(`JWT_SECRET is missing or shorter than ${MIN_SECRET_LENGTH} characters.`);
+    console.error('Set a long random value in server/.env (see server/.env.example).');
+    process.exit(1);
+  }
+
   try {
     await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
     console.log(`Connected to MongoDB: ${mongoose.connection.host}:${mongoose.connection.port}/${mongoose.connection.name}`);
