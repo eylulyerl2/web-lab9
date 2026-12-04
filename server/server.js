@@ -4,6 +4,8 @@ import mongoose from 'mongoose';
 import { translateDbError } from './errors.js';
 import { Author } from './models/Author.js';
 import { Book, GENRES } from './models/Book.js';
+import { requestLogger } from './middleware/requestLogger.js';
+import { validateId } from './middleware/validateId.js';
 
 const PORT = process.env.PORT || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
@@ -14,12 +16,7 @@ const MIN_SECRET_LENGTH = 32;
 
 const app = express();
 
-function logger(req, res, next) {
-  console.log(`[${new Date().toISOString()}] ${req.method} ${req.originalUrl}`);
-  next();
-}
-
-app.use(logger);
+app.use(requestLogger);
 // exposedHeaders lets the browser's JavaScript read X-Total-Count (needed for paging).
 app.use(cors({ origin: CLIENT_ORIGIN, exposedHeaders: ['X-Total-Count'] }));
 app.use(express.json());
@@ -49,11 +46,8 @@ app.get('/api/authors', async (req, res) => {
   res.json(authors);
 });
 
-app.get('/api/authors/:id', async (req, res) => {
+app.get('/api/authors/:id', validateId, async (req, res) => {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    return res.status(400).json({ error: `"${id}" is not a valid author id.` });
-  }
 
   const author = await Author.findById(id);
   if (!author) {
@@ -68,11 +62,8 @@ app.post('/api/authors', async (req, res) => {
   res.status(201).location(`/api/authors/${author.id}`).json(author);
 });
 
-app.patch('/api/authors/:id', async (req, res) => {
+app.patch('/api/authors/:id', validateId, async (req, res) => {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    return res.status(400).json({ error: `"${id}" is not a valid author id.` });
-  }
 
   // find -> change -> save(), so every schema validator runs on the whole document.
   const author = await Author.findById(id);
@@ -85,11 +76,8 @@ app.patch('/api/authors/:id', async (req, res) => {
   res.json(author);
 });
 
-app.delete('/api/authors/:id', async (req, res) => {
+app.delete('/api/authors/:id', validateId, async (req, res) => {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    return res.status(400).json({ error: `"${id}" is not a valid author id.` });
-  }
 
   const author = await Author.findById(id);
   if (!author) {
@@ -113,14 +101,10 @@ app.delete('/api/authors/:id', async (req, res) => {
 // Only the author's id and name are shown inside a book.
 const AUTHOR_SUMMARY = 'name';
 
-// Sends 400 or 404 and returns null when the id is bad; otherwise returns the book document.
+// Sends 404 and returns null when no book has this id; otherwise returns the book document.
+// (A malformed id never gets here: validateId has already answered 400.)
 async function findBookOrRespond(req, res) {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    res.status(400).json({ error: `"${id}" is not a valid book id.` });
-    return null;
-  }
-
   const book = await Book.findById(id);
   if (!book) {
     res.status(404).json({ error: `Book with id ${id} not found.` });
@@ -246,7 +230,7 @@ app.get('/api/books', async (req, res) => {
   res.json(books);
 });
 
-app.get('/api/books/:id', async (req, res) => {
+app.get('/api/books/:id', validateId, async (req, res) => {
   const book = await findBookOrRespond(req, res);
   if (!book) return;
 
@@ -267,7 +251,7 @@ app.post('/api/books', async (req, res) => {
   res.status(201).location(`/api/books/${book.id}`).json(book);
 });
 
-app.put('/api/books/:id', async (req, res) => {
+app.put('/api/books/:id', validateId, async (req, res) => {
   const book = await findBookOrRespond(req, res);
   if (!book) return;
 
@@ -296,7 +280,7 @@ app.put('/api/books/:id', async (req, res) => {
   res.json(book);
 });
 
-app.patch('/api/books/:id', async (req, res) => {
+app.patch('/api/books/:id', validateId, async (req, res) => {
   const book = await findBookOrRespond(req, res);
   if (!book) return;
 
@@ -316,7 +300,7 @@ app.patch('/api/books/:id', async (req, res) => {
   res.json(book);
 });
 
-app.delete('/api/books/:id', async (req, res) => {
+app.delete('/api/books/:id', validateId, async (req, res) => {
   const book = await findBookOrRespond(req, res);
   if (!book) return;
 
