@@ -9,6 +9,7 @@ import { Book, GENRES } from './models/Book.js';
 import { User } from './models/User.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { validateId } from './middleware/validateId.js';
+import { requireAuth } from './middleware/auth.js';
 
 const PORT = process.env.PORT || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
@@ -136,6 +137,21 @@ app.post('/api/auth/login', async (req, res) => {
   });
 
   res.json({ token, user });
+});
+
+// ---------- Everything below needs a valid token ----------
+
+// requireAuth is applied to whole path prefixes, so any route added later under these paths
+// is protected automatically. The public auth routes above are registered before these lines,
+// and cors() and express.json() before them too, so a preflight request never needs a token.
+app.use('/api/me', requireAuth);
+app.use('/api/books', requireAuth);
+app.use('/api/authors', requireAuth);
+app.use('/api/stats', requireAuth);
+
+// The user the token belongs to (loaded by requireAuth, without passwordHash).
+app.get('/api/me', (req, res) => {
+  res.json(req.user);
 });
 
 // ---------- Authors ----------
