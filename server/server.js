@@ -1,9 +1,11 @@
 import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
+import bcrypt from 'bcrypt';
 import { translateDbError } from './errors.js';
 import { Author } from './models/Author.js';
 import { Book, GENRES } from './models/Book.js';
+import { User } from './models/User.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { validateId } from './middleware/validateId.js';
 
@@ -38,6 +40,55 @@ function pickFields(body, fields) {
 
 const AUTHOR_FIELDS = ['name', 'born'];
 const BOOK_FIELDS = ['title', 'author', 'year', 'genre', 'read', 'rating', 'tags'];
+
+// ---------- Authentication (public) ----------
+
+// bcrypt cost factor: 2^12 rounds, slow on purpose so that guessing passwords is expensive.
+const BCRYPT_COST = 12;
+const MIN_PASSWORD_LENGTH = 8;
+// bcrypt only uses the first 72 bytes of a password, so longer passwords are refused instead of silently cut.
+const MAX_PASSWORD_BYTES = 72;
+
+// Checks that email and password are strings and that the password has an allowed length.
+// Returns a list of messages (empty when everything is fine). The password itself is never logged.
+function checkCredentials(body) {
+  const source = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const errors = [];
+
+  if (typeof source.email !== 'string') {
+    errors.push('email must be a string.');
+  }
+
+  if (typeof source.password !== 'string') {
+    errors.push('password must be a string.');
+  } else {
+    if (source.password.length < MIN_PASSWORD_LENGTH) {
+      errors.push(`password must be at least ${MIN_PASSWORD_LENGTH} characters long.`);
+    }
+    if (Buffer.byteLength(source.password, 'utf8') > MAX_PASSWORD_BYTES) {
+      errors.push(`password must be at most ${MAX_PASSWORD_BYTES} bytes long.`);
+    }
+  }
+
+  return errors;
+}
+
+app.post('/api/auth/register', async (req, res) => {
+  const errors = checkCredentials(req.body);
+  if (errors.length > 0) {
+    return res.status(400).json({ error: 'Validation failed.', details: errors });
+  }
+
+  const { email, password } = req.body;
+  const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
+
+  // Only email and passwordHash are used: a "role" (or any other field) in the body is ignored,
+  // so every new account is a normal user. A duplicate email fails on the unique index (11000 -> 409).
+  const user = await User.create({ email, passwordHash });
+
+  // toJSON removes passwordHash, so the response contains no hash.
+  res.status(201).json(user);
+});
 
 // ---------- Authors ----------
 
@@ -385,6 +436,8 @@ async function start() {
   try {
     await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
     console.log(`Connected to MongoDB: ${mongoose.connection.host}:${mongoose.connection.port}/${mongoose.connection.name}`);
+    // Make sure every unique index exists before the first request can arrive.
+    await Promise.all([Author.init(), Book.init(), User.init()]);
   } catch (err) {
     console.error(`Could not connect to MongoDB at ${MONGODB_URI}`);
     console.error(`Reason: ${err.message}`);
