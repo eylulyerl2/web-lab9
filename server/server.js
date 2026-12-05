@@ -200,6 +200,7 @@ app.delete('/api/authors/:id', validateId, async (req, res) => {
   }
 
   // Referential integrity: MongoDB does not stop us from deleting an author who still has books.
+  // This count deliberately looks at the books of every user, not only the caller's.
   const bookCount = await Book.countDocuments({ author: author._id });
   if (bookCount > 0) {
     return res.status(409).json({
@@ -216,11 +217,12 @@ app.delete('/api/authors/:id', validateId, async (req, res) => {
 // Only the author's id and name are shown inside a book.
 const AUTHOR_SUMMARY = 'name';
 
-// Sends 404 and returns null when no book has this id; otherwise returns the book document.
+// Looks for the book with this id AND the caller as owner. A book that does not exist and a book
+// of another user give exactly the same 404, so a client cannot tell them apart.
 // (A malformed id never gets here: validateId has already answered 400.)
 async function findBookOrRespond(req, res) {
   const { id } = req.params;
-  const book = await Book.findById(id);
+  const book = await Book.findOne({ _id: id, owner: req.user._id });
   if (!book) {
     res.status(404).json({ error: `Book with id ${id} not found.` });
     return null;
@@ -328,7 +330,9 @@ app.get('/api/books', async (req, res) => {
     return res.status(400).json({ error: 'Invalid query parameters.', details: parsed.errors });
   }
 
-  const { filter, sort, limit, skip } = parsed;
+  const { sort, limit, skip } = parsed;
+  // Only the caller's books: the owner always comes from the token, never from the query string.
+  const filter = { ...parsed.filter, owner: req.user._id };
 
   // The page and the total count (same filter, no paging) are fetched at the same time.
   const [books, total] = await Promise.all([
@@ -361,7 +365,8 @@ app.post('/api/books', async (req, res) => {
     return res.status(400).json({ error: authorError });
   }
 
-  const book = await Book.create(data);
+  // The owner is the authenticated user. "owner" is not in BOOK_FIELDS, so an owner in the body is ignored.
+  const book = await Book.create({ ...data, owner: req.user._id });
   await book.populate('author', AUTHOR_SUMMARY);
   res.status(201).location(`/api/books/${book.id}`).json(book);
 });
@@ -378,7 +383,7 @@ app.put('/api/books/:id', validateId, async (req, res) => {
   }
 
   // PUT replaces the whole book: required fields that are missing fail validation,
-  // and optional fields that are missing go back to their defaults.
+  // and optional fields that are missing go back to their defaults. The owner is not touched.
   book.set({
     title: undefined,
     author: undefined,
@@ -423,11 +428,15 @@ app.delete('/api/books/:id', validateId, async (req, res) => {
   res.status(204).end();
 });
 
-// Statistics are computed by MongoDB itself with two aggregation pipelines, on every request.
+// Statistics are computed by MongoDB itself with two aggregation pipelines, on every request,
+// and only from the caller's own books ($match on the owner comes first).
 // Both run at the same time: one for the totals, one for the number of books per genre.
 app.get('/api/stats', async (req, res) => {
+  const ownBooks = { $match: { owner: req.user._id } };
+
   const [totalsResult, genreGroups] = await Promise.all([
     Book.aggregate([
+      ownBooks,
       {
         $group: {
           _id: null,
@@ -439,6 +448,7 @@ app.get('/api/stats', async (req, res) => {
       },
     ]),
     Book.aggregate([
+      ownBooks,
       { $group: { _id: '$genre', count: { $sum: 1 } } },
       { $sort: { count: -1, _id: 1 } },
     ]),
