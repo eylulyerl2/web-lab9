@@ -9,7 +9,7 @@ import { Book, GENRES } from './models/Book.js';
 import { User } from './models/User.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { validateId } from './middleware/validateId.js';
-import { requireAuth } from './middleware/auth.js';
+import { requireAuth, requireRole } from './middleware/auth.js';
 
 const PORT = process.env.PORT || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
@@ -155,6 +155,7 @@ app.get('/api/me', (req, res) => {
 });
 
 // ---------- Authors ----------
+// Any logged-in user may list, read and add authors; only an admin may change or delete one.
 
 app.get('/api/authors', async (req, res) => {
   const authors = await Author.find().sort({ name: 1 }).collation({ locale: 'en' });
@@ -177,7 +178,7 @@ app.post('/api/authors', async (req, res) => {
   res.status(201).location(`/api/authors/${author.id}`).json(author);
 });
 
-app.patch('/api/authors/:id', validateId, async (req, res) => {
+app.patch('/api/authors/:id', requireRole('admin'), validateId, async (req, res) => {
   const { id } = req.params;
 
   // find -> change -> save(), so every schema validator runs on the whole document.
@@ -191,7 +192,7 @@ app.patch('/api/authors/:id', validateId, async (req, res) => {
   res.json(author);
 });
 
-app.delete('/api/authors/:id', validateId, async (req, res) => {
+app.delete('/api/authors/:id', requireRole('admin'), validateId, async (req, res) => {
   const { id } = req.params;
 
   const author = await Author.findById(id);

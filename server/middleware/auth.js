@@ -51,3 +51,19 @@ export async function requireAuth(req, res, next) {
   req.user = user;
   next();
 }
+
+// Returns a middleware that only lets users with one of the given roles through.
+// It must run after requireAuth, which sets req.user. A logged-in user with another role gets 403:
+// we know who they are (so not 401), they are just not allowed to do this.
+export function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!req.user) {
+      // A programming mistake (requireAuth is missing before this middleware), not the client's fault.
+      return next(new Error('requireRole must run after requireAuth'));
+    }
+    if (!roles.includes(req.user.role)) {
+      return res.status(403).json({ error: 'You do not have permission to do this.' });
+    }
+    next();
+  };
+}
