@@ -6,7 +6,7 @@ import jwt from 'jsonwebtoken';
 import { translateDbError } from './errors.js';
 import { Author } from './models/Author.js';
 import { Book, GENRES } from './models/Book.js';
-import { User } from './models/User.js';
+import { EMAIL_PATTERN, User } from './models/User.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import { validateId } from './middleware/validateId.js';
 import { requireAuth, requireRole } from './middleware/auth.js';
@@ -58,7 +58,8 @@ const MIN_PASSWORD_LENGTH = 8;
 // bcrypt only uses the first 72 bytes of a password, so longer passwords are refused instead of silently cut.
 const MAX_PASSWORD_BYTES = 72;
 
-// Checks that email and password are strings and that the password has an allowed length.
+// Checks that the email is a plausible address and that the password has an allowed length.
+// Everything is checked before bcrypt runs, so an invalid request costs no hashing time.
 // Returns a list of messages (empty when everything is fine). The password itself is never logged.
 function checkCredentials(body) {
   const source = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
@@ -66,6 +67,8 @@ function checkCredentials(body) {
 
   if (typeof source.email !== 'string') {
     errors.push('email must be a string.');
+  } else if (!EMAIL_PATTERN.test(source.email.trim())) {
+    errors.push('email must be a valid email address.');
   }
 
   if (typeof source.password !== 'string') {
