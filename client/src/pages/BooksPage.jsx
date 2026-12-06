@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createBook, deleteBook, getBooks, getStats, replaceBook, updateBook } from '../api/books.js';
-import { createAuthor, deleteAuthor, getAuthors } from '../api/authors.js';
+import { createAuthor, deleteAuthor, getAuthors, updateAuthor } from '../api/authors.js';
 import Filters from '../components/Filters.jsx';
 import BookList from '../components/BookList.jsx';
 import BookForm from '../components/BookForm.jsx';
@@ -103,6 +103,12 @@ function BooksPage() {
     refresh();
   }
 
+    async function handleUpdateAuthor(author, changes) {
+    await updateAuthor(author.id, changes);
+    // Book cards show the author's name, so reload them too.
+    refresh();
+  }
+
   async function handleDeleteAuthor(author) {
     await deleteAuthor(author.id);
     // Do not keep filtering by an author who no longer exists.
@@ -191,7 +197,12 @@ function BooksPage() {
           ) : (
             <BookForm key="new" authors={authors.data} onSubmit={handleCreate} />
           )}
-          <AuthorPanel authors={authors.data} onCreate={handleCreateAuthor} onDelete={handleDeleteAuthor} />
+                    <AuthorPanel
+            authors={authors.data}
+            onCreate={handleCreateAuthor}
+            onUpdate={handleUpdateAuthor}
+            onDelete={handleDeleteAuthor}
+          />
         </aside>
       </main>
     </div>

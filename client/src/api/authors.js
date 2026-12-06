@@ -14,6 +14,13 @@ export async function createAuthor(author) {
   return data;
 }
 
+// Only an administrator may do this; anyone else gets the server's 403.
+export async function updateAuthor(id, changes) {
+  const { data } = await request(authorPath(id), { method: 'PATCH', body: changes });
+  return data;
+}
+
+// Only an administrator may do this as well (403 otherwise, 409 while the author has books).
 export async function deleteAuthor(id) {
   await request(authorPath(id), { method: 'DELETE' });
 }

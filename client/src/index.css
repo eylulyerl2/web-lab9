@@ -324,3 +324,15 @@ h2 {
   color: #0969da;
   text-decoration: underline;
 }
+
+.author-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.author-edit {
+  display: grid;
+  grid-template-columns: 1fr 80px;
+  gap: 6px;
+  width: 100%;
+}
