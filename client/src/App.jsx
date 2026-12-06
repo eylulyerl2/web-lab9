@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
 import ProtectedRoute from './ProtectedRoute.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import BooksPage from './pages/BooksPage.jsx';
+import AccountPage from './pages/AccountPage.jsx';
 
 function App() {
   return (
@@ -13,6 +14,14 @@ function App() {
           element={
             <ProtectedRoute>
               <BooksPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/account"
+          element={
+            <ProtectedRoute>
+              <AccountPage />
             </ProtectedRoute>
           }
         />

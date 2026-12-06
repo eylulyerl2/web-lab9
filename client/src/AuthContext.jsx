@@ -76,6 +76,19 @@ export function AuthProvider({ children }) {
 
   const clearNotice = useCallback(() => setNotice(null), []);
 
+  // Replaces the stored user with a fresh copy from GET /api/me (for example after a role change).
+  const updateUser = useCallback(
+    (user) => {
+      setSession((current) => {
+        if (!current) return current;
+        const next = { token: current.token, user };
+        writeSession(next);
+        return next;
+      });
+    },
+    []
+  );
+
   // When the API answers 401 for a token we sent, the session is over: log out and say why.
   useEffect(() => {
     setUnauthorizedHandler(() => logout('Your session has expired. Please log in again.'));
@@ -89,10 +102,11 @@ export function AuthProvider({ children }) {
       login,
       register,
       logout,
+      updateUser,
       notice,
       clearNotice,
     }),
-    [session, login, register, logout, notice, clearNotice]
+    [session, login, register, logout, updateUser, notice, clearNotice]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
