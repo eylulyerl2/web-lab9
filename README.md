@@ -755,3 +755,43 @@ Content-Type: application/json; charset=utf-8
 The client keeps `{ token, user }` in `localStorage` (never the password), so the session survives a reload. The risk is **XSS**: any JavaScript that runs on the page can read `localStorage` and send the token to an attacker, who can then use it from anywhere until it expires. The client reduces this risk by never inserting user text as HTML (React escapes `{title}` and similar values; there is no `dangerouslySetInnerHTML`), but one vulnerable dependency would be enough.
 
 An **httpOnly cookie** cannot be read by JavaScript at all, so XSS cannot steal the token (it can still send requests from the page while the user is on it). In exchange, the browser sends cookies automatically, which opens the door to **CSRF**, so the cookie needs `SameSite=Lax` or `Strict`, `Secure`, and possibly a CSRF token, and CORS has to allow credentials (`credentials: true` with a fixed origin). For this assignment the Bearer header in `localStorage` is required and simpler; for a real application I would prefer an httpOnly, `Secure`, `SameSite` cookie with a short lifetime.
+
+## Self-Study Notes
+
+- **bcrypt and 72 bytes.** bcrypt only uses the first 72 bytes of a password and silently ignores the rest:
+
+  ```powershell
+  node -e "const b=require('bcrypt');const h=b.hashSync('a'.repeat(72)+'X',4);console.log('hash of 72 a + X matches 72 a + Y:',b.compareSync('a'.repeat(72)+'Y',h))"
+  ```
+
+  ```
+  hash of 72 a + X matches 72 a + Y: true
+  ```
+
+  So two different long passwords can be "the same". The limit is in **bytes**, not characters: `ü` or `ş` take 2 bytes in UTF-8 and an emoji 4, which is why the server checks `Buffer.byteLength(password, 'utf8') <= 72` instead of `password.length`, and rejects longer passwords with a 400 instead of cutting them.
+- **Dummy hash and timing.** `DUMMY_HASH` is computed once at start-up (top-level `await` in an ES module) with the same cost as real hashes, so comparing against it takes as long as a real comparison. It must use the same cost: a dummy hash with cost 4 would make unknown emails fast again. `bcrypt.compare` itself compares in constant time.
+- **Generating the secret with `crypto`.** `randomBytes(48).toString('hex')` gives 48 bytes from the operating system's secure random generator (384 bits, printed as 96 hex characters). HS256 uses HMAC-SHA256, so the secret should have at least 256 bits; a word like `secret` or `mysecret123` can be found by brute force from any one token, because a token contains both the data and its signature. `Math.random()` is not suitable because it is not cryptographically secure. The server refuses to start with less than 32 characters.
+- **Errors of `jwt.verify`.** It throws `JsonWebTokenError` for a malformed token, a wrong signature (`invalid signature`), a wrong algorithm (`invalid algorithm`) or `jwt malformed`; `TokenExpiredError` (a subclass, with `expiredAt`) for an expired token; and `NotBeforeError` for a token used before its `nbf`. From the evidence:
+
+  ```
+  verify: JsonWebTokenError: invalid signature
+  verify: TokenExpiredError: jwt expired (expiredAt Sun Dec 06 2026 21:04:48 GMT+0300)
+  ```
+
+  `requireAuth` catches `JsonWebTokenError` (which includes the other two) and answers the same 401 for all of them, so a client cannot learn why its token failed. Any other error (for example from the database) is passed to `next(err)` and ends as a 500.
+- **`WWW-Authenticate`.** RFC 9110 says a 401 response must include a `WWW-Authenticate` header that names the authentication scheme the client should use; here it is `Bearer`. A 403 does not have it, because authenticating again would not change the answer. The login 401 also sends it, because the client has to log in with correct credentials.
+- **Expired tokens in the client.** When a request that carried a token gets a 401, `request.js` calls the handler that `AuthContext` registered: it removes the session from `localStorage`, `ProtectedRoute` redirects to `/login` (remembering the page) and the login page shows "Your session has expired. Please log in again." I tested it by changing the end of the token in localStorage and reloading: the three requests of the books page got 401 and the login page appeared with the message. A 401 for a request *without* a token (a wrong login) does not trigger it.
+- **Refresh tokens.** Instead of one token that lives an hour, real applications often use a short access token (5–15 minutes) and a long refresh token (days) that is stored by the server (or as a hash), sent only to one endpoint and usually kept in an httpOnly cookie. When the access token expires, the client gets a new one with the refresh token; logout or a stolen device revokes the refresh token on the server. A stolen access token is then only useful for a few minutes. Refresh tokens are often rotated (a new one on every use), so reusing an old one reveals theft.
+- **Bonus observation: changing the last character of a token.** My first try to tamper with a token in the browser did not work: I changed only the last letter of the signature and the token was still accepted. base64url stores 6 bits per character; the 32-byte signature needs 43 characters = 258 bits, so the last 2 bits of the last character are not used. Changing `A` to `B` changes only those bits and decodes to the same signature. Changing more characters (or the payload, as in request 10) always fails.
+
+## Challenges
+
+- **I committed my real seed password.** In commit `7e140d2` I accidentally wrote my real `SEED_PASSWORD` into `server/.env.example` instead of a placeholder. I noticed it a few commits later. I **rotated** the password: `server/.env` now has a new value, all seeded accounts were recreated with it, and `.env.example` was set back to `change-me` in commit `4935f64`. The old value no longer opens anything. The lesson: a secret that was pushed once is public; the fix is to change it, not to hide it.
+- **The JWT secret in the wrong file.** I first pasted the generated `JWT_SECRET` into `.env.example`. `git diff` showed it before I committed, so I moved it to `.env` and kept the placeholder in the example file. Since then I run `git diff` before every `git add`.
+- **404 on login after adding the route.** `POST /api/auth/login` returned the 404 fallback. The route was correct, but `npm start` has no watch mode, so the server was still running the old code. Restarting fixed it; for development `npm run dev` (`node --watch`) is better.
+- **A duplicated `requireAuth`.** While pasting, I added `requireAuth` to `GET /api/authors` although the prefix line already covered it, and was confused about the order. I learned to protect whole prefixes once with `app.use(prefix, requireAuth)` and to register public routes before those lines.
+- **The email check came too late.** The evidence script showed that `not-an-email` + `short` only reported the password. The email format was only checked by the Mongoose schema, after bcrypt had already spent 200 ms. I exported the pattern from `User.js` and check it in the route before hashing (commit `9336a3b`), so both errors appear together.
+- **Missing files after `git mv`.** Moving `App.jsx` to `pages/BooksPage.jsx` and adding several new files in one step, I forgot two files (`LoginPage.jsx` and `UserBar.jsx`). Vite stopped with "Failed to resolve import". I learned to check with `ls` that every file exists before testing, and that one error message from Vite only names the first missing file.
+- **Overwriting `index.css`.** I pasted the new CSS rules over the whole file instead of adding them at the end. `git diff --stat` showed many deletions, so I restored the file before committing. Checking `git diff --stat` before every commit caught this.
+- **Wrong terminal folder.** `npm run lint` in the repository root failed with `ENOENT package.json`, and `git add src` only works inside `client`. With three terminals open (server, client, root) I now check the prompt before every command.
+- **The old index after adding `owner`.** The unique index of Assignment 10 (`title_1_author_1`) still existed and would have stopped Bob from adding a book Alice already had. `syncIndexes()` in the seed script dropped it and created `owner_1_title_1_author_1`; I checked both states with `getIndexes()`.
