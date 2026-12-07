@@ -552,3 +552,206 @@ Content-Type: application/json; charset=utf-8
 ```
 
 The same URL gives different numbers for each user. Alice has her 5 seeded books plus Pale Blue Dot from request 13 (average of 5, 4, 4, 4 = 4.25, rounded to 4.3); Bob has his 4 (average of 4 and 3 = 3.5). Both pipelines start with `{ $match: { owner: req.user._id } }`, so the "Dune" and the second "The Hobbit" of Bob are not counted for Alice.
+
+## Preflight with the Authorization Header
+
+The browser sends `Authorization: Bearer …` with every API request. That header is not a "simple" header, so before each request the browser sends a preflight `OPTIONS` request **without** the token and asks whether the header is allowed:
+
+```powershell
+curl.exe -s -i -X OPTIONS http://localhost:3000/api/books -H "Origin: http://localhost:5173" -H "Access-Control-Request-Method: GET" -H "Access-Control-Request-Headers: authorization"
+```
+
+```
+HTTP/1.1 204 No Content
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin, Access-Control-Request-Headers
+Access-Control-Allow-Methods: GET,HEAD,PUT,PATCH,POST,DELETE
+Access-Control-Allow-Headers: authorization
+Access-Control-Expose-Headers: X-Total-Count
+Content-Length: 0
+```
+
+The preflight to a **protected** path gets a 204 without any token, because `cors()` answers it before `requireAuth` runs. `Access-Control-Allow-Headers: authorization` tells the browser it may send the token, and only then does it send the real `GET`. In the browser's Network tab every API call appears twice: the `preflight` (204) and the real request (200).
+
+## Looking at the Database with mongosh
+
+```powershell
+docker compose exec -T mongo mongosh readinglist --quiet --eval "db.users.findOne({ email: 'alice@example.com' })"
+```
+
+```
+{
+  _id: ObjectId('6b15a3f900a1f04d8033e9d4'),
+  email: 'alice@example.com',
+  passwordHash: '$2b$12$h.I9.XCbkVKsknAjN3TFIueZje.Q8id7BLVfKWXG2g5vCmcYW3bim',
+  role: 'user',
+  __v: 0,
+  createdAt: ISODate('2026-12-06T18:05:45.745Z'),
+  updatedAt: ISODate('2026-12-06T18:05:45.745Z')
+}
+```
+
+- The database contains **no password**, only `passwordHash`. It is a bcrypt string of 60 characters: `$2b$` is the bcrypt version, `12$` is the cost (2^12 = 4096 rounds), the next 22 characters are the random **salt** and the last 31 characters are the hash itself. The salt is stored inside the hash, so `bcrypt.compare` can repeat the calculation; because every user gets a different salt, two users with the same password have different hashes (all seed accounts share `SEED_PASSWORD`, but their hashes differ).
+- `passwordHash` is visible here because mongosh reads the collection directly. Through the API it is never visible: `select: false` keeps it out of queries and the `toJSON` transform removes it as well (compare with request 8).
+- `email` is stored in lower case, and `role` is a plain string checked by an `enum`.
+
+```powershell
+docker compose exec -T mongo mongosh readinglist --quiet --eval "db.books.findOne({ title: 'Pale Blue Dot' })"
+```
+
+```
+{
+  _id: ObjectId('6b15a3fc680af55373d12381'),
+  title: 'Pale Blue Dot',
+  author: ObjectId('6b15a3f900a1f04d8033e9db'),
+  owner: ObjectId('6b15a3f900a1f04d8033e9d4'),
+  year: 1994,
+  genre: 'science',
+  read: false,
+  rating: null,
+  tags: [],
+  createdAt: ISODate('2026-12-06T18:05:48.825Z'),
+  updatedAt: ISODate('2026-12-06T18:05:48.825Z'),
+  __v: 0
+}
+```
+
+- This is the book from request 13. `owner` is an `ObjectId` reference to Alice's `_id` (`…e9d4`, the same id as in the users document above), **not** Bob's id that was sent in the body.
+- `author` is a reference too; the API replaces it with `{ name, id }` using `populate`, the database only stores the id.
+
+```powershell
+docker compose exec -T mongo mongosh readinglist --quiet --eval "db.books.getIndexes()"
+```
+
+```
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { owner: 1, title: 1, author: 1 },
+    name: 'owner_1_title_1_author_1',
+    unique: true,
+    collation: { locale: 'en', strength: 2, ... }
+  }
+]
+```
+
+The unique index starts with `owner`: the same title by the same author may exist once **per user** (Alice and Bob both have "The Hobbit"), and because `owner` comes first, the index also serves every query that lists one user's books.
+
+## Reasoning Questions
+
+### 1. What happens if `cors` is registered after `requireAuth`?
+
+**Experiment.** I did not change `server.js`. I made a temporary copy, moved the `app.use(cors(...))` line below the four `requireAuth` lines, ran the copy on port 3001, sent the same preflight as above and deleted the copy:
+
+```powershell
+cd server
+$line = "app.use(cors({ origin: CLIENT_ORIGIN, exposedHeaders: ['X-Total-Count'] }));"
+$code = (Get-Content server.js -Raw).Replace($line, "").Replace("app.use('/api/stats', requireAuth);", "app.use('/api/stats', requireAuth);`n" + $line)
+Set-Content cors-experiment.js $code
+$env:PORT = "3001"
+$server = Start-Process node -ArgumentList "--env-file=.env", "cors-experiment.js" -PassThru -NoNewWindow
+Start-Sleep -Seconds 4
+curl.exe -s -i -X OPTIONS http://localhost:3001/api/books -H "Origin: http://localhost:5173" -H "Access-Control-Request-Method: GET" -H "Access-Control-Request-Headers: authorization"
+Stop-Process $server.Id; Remove-Item cors-experiment.js; Remove-Item Env:PORT
+```
+
+```
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+
+{"error":"Authentication required."}
+```
+
+The request logger of the experimental server printed `[2026-12-07T15:15:27.315Z] OPTIONS /api/books 401 4.6 ms`. The response has `WWW-Authenticate` but **no** `Access-Control-Allow-Origin` and no `Access-Control-Allow-Headers`, unlike the 204 in the section above.
+
+**Explanation.** The preflight never carries the `Authorization` header (the browser asks *whether* it may send it). With `requireAuth` in front, the `OPTIONS` request is rejected with 401 before `cors()` can answer it, and that 401 has **no `Access-Control-Allow-Origin` header**. The browser treats a failed preflight as "not allowed" and never sends the real request; the page only sees `TypeError: Failed to fetch` and the console shows a CORS error, even though the token is valid. Even login breaks: the login route is registered before `cors()` in that order, so its response also has no CORS headers and the browser hides it from the page. That is why `cors()` (and `express.json()`) are registered before every authentication line.
+
+### 2. bcrypt cost 10 vs. 14
+
+**Experiment** (in the `server` folder, the same machine as the server):
+
+```powershell
+node -e "const b=require('bcrypt');for(const c of [10,12,14]){const s=Date.now();b.hashSync('correct horse battery',c);console.log('cost '+c+': '+(Date.now()-s)+' ms')}"
+```
+
+```
+cost 10: 51 ms
+cost 12: 200 ms
+cost 14: 796 ms
+```
+
+**Explanation.** The cost is an exponent: the work is 2^cost rounds, so every +1 doubles the time (51 → 200 → 796 ms is about ×4 for each +2). The same factor applies to an attacker who has stolen the database and tries passwords offline: at cost 14 they can test about 16 times fewer guesses per second than at cost 10. But the server pays the same price on every login and registration, and bcrypt blocks a thread of libuv's pool, so at cost 14 a few hundred logins at once would make the API slow for everyone (and an easy target for a denial of service). Cost 12 (about 200 ms here) is the compromise: a user does not notice 0.2 s once per login, while an offline attack is still expensive. The cost is stored in the hash (`$2b$12$`), so it can be raised later; old hashes keep working and can be re-hashed at the next login.
+
+### 3. Changing the role inside the token, and what `jwt.decode` does
+
+**Experiment.** Request 10 changed `"role":"user"` to `"role":"admin"` in Alice's token: the API answered 401. The same tampered token in Node:
+
+```powershell
+$env:EVIDENCE_TOKEN = $tampered
+node --env-file=.env -e "const jwt=require('jsonwebtoken');console.log('decode:',jwt.decode(process.env.EVIDENCE_TOKEN));try{jwt.verify(process.env.EVIDENCE_TOKEN,process.env.JWT_SECRET,{algorithms:['HS256']})}catch(e){console.log('verify:',e.name+': '+e.message)}"
+```
+
+```
+decode: {
+  role: 'admin',
+  iat: 1796580347,
+  exp: 1796583947,
+  sub: '6b15a3f900a1f04d8033e9d4'
+}
+verify: JsonWebTokenError: invalid signature
+```
+
+**Explanation.** A JWT is only **signed, not encrypted**: anyone can read and change the payload, it is just base64url. `jwt.decode` reads it **without checking the signature**, so it happily returns `role: 'admin'`. If a server used `decode` (or `JSON.parse` of the middle part) for authorization, anyone could become admin. `jwt.verify` recomputes the HMAC-SHA256 of header and payload with `JWT_SECRET` and compares it with the signature; the changed payload gives a different value, so it throws. `requireAuth` only uses `verify`, and only with `algorithms: ['HS256']`, so a token with `"alg":"none"` and no signature is also rejected.
+
+The client side makes the same point. In the browser I changed `user.role` to `"admin"` in localStorage: the Edit/Delete buttons of the authors appeared (the client only uses the role to decide what to *show*), but clicking Delete gave the server's 403 "You do not have permission to do this.", because `requireRole` reads the role of the user loaded from the database, not from anything the client controls.
+
+### 4. 401, 403 or 404?
+
+| Status | Means | Example from the evidence | Would logging in help? |
+|---|---|---|---|
+| **401 Unauthorized** | "I do not know who you are": no token, malformed, tampered or expired token, or the user no longer exists | requests 9, 10, 11 | Yes, so it comes with `WWW-Authenticate: Bearer`, and the client logs out and shows the login page |
+| **403 Forbidden** | "I know who you are, but your role may not do this" | request 14: Alice deletes an author | No: the client stays logged in and only shows the message |
+| **404 Not Found** | "This does not exist **for you**" | request 12a: Alice asks for Bob's book; 12b: an id that matches nothing | No |
+
+For another user's book the API answers 404 and not 403 on purpose: a 403 would confirm that the id exists and belongs to somebody else, and an attacker could use that to discover ids. For authors it is a 403, because authors are shared and everybody may see them; the only thing missing is the permission to change them.
+
+### 5. Login error messages and timing
+
+Requests 6 and 7 show that a wrong password and an unknown email give exactly the same response (same status, header, body and `ETag`). If the messages were "User not found" and "Wrong password", anyone could find out which emails are registered (user enumeration) and then attack only those accounts or use them for phishing.
+
+The message alone is not enough, because the **time** can also tell: without precautions an unknown email would return almost at once (no user, nothing to compare), while a known email needs a bcrypt comparison of about 200 ms. So for an unknown email the route still runs `bcrypt.compare` against `DUMMY_HASH`, a hash made with the same cost when the server starts. Measured with `Measure-Command`, 5 times each:
+
+```
+try 1: wrong password 243 ms, unknown email 267 ms
+try 2: wrong password 224 ms, unknown email 215 ms
+try 3: wrong password 220 ms, unknown email 224 ms
+try 4: wrong password 228 ms, unknown email 212 ms
+try 5: wrong password 231 ms, unknown email 213 ms
+```
+
+Both take about 210–270 ms and the differences go both ways, so they are noise and not a signal. (Registration still reveals that an email exists through the 409; that is accepted, because a user has to be told the email is taken. Rate limiting would make mass checks slow.)
+
+### 6. Logging out and using the old token again
+
+**Experiment.** After logging out in the client, the old token (copied before logout) still works:
+
+```powershell
+curl.exe -s -i http://localhost:3000/api/me -H "Authorization: Bearer $alice"
+```
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"email":"alice@example.com","role":"user", ... ,"id":"6b15a3f900a1f04d8033e9d4"}
+```
+
+**Explanation.** Logout only deletes the token from the client (`localStorage` and the request helper). The server is stateless: it does not store tokens, so it cannot "forget" one. A token stays valid until its `exp`, so a stolen token can be used for up to `JWT_EXPIRES_IN` (1 hour) even after the user logs out. Ways to limit this: short-lived access tokens with refresh tokens that the server stores and can revoke, a blocklist of token ids (`jti`) until they expire, or a `tokenVersion` field in the user that is put in the token and increased on logout or password change (`requireAuth` already loads the user, so it could compare it). Deleting the user already works today: `requireAuth` answers 401 when the user of a token no longer exists.
+
+### 7. Where the token is stored: localStorage, XSS and httpOnly cookies
+
+The client keeps `{ token, user }` in `localStorage` (never the password), so the session survives a reload. The risk is **XSS**: any JavaScript that runs on the page can read `localStorage` and send the token to an attacker, who can then use it from anywhere until it expires. The client reduces this risk by never inserting user text as HTML (React escapes `{title}` and similar values; there is no `dangerouslySetInnerHTML`), but one vulnerable dependency would be enough.
+
+An **httpOnly cookie** cannot be read by JavaScript at all, so XSS cannot steal the token (it can still send requests from the page while the user is on it). In exchange, the browser sends cookies automatically, which opens the door to **CSRF**, so the cookie needs `SameSite=Lax` or `Strict`, `Secure`, and possibly a CSRF token, and CORS has to allow credentials (`credentials: true` with a fixed origin). For this assignment the Bearer header in `localStorage` is required and simpler; for a real application I would prefer an httpOnly, `Secure`, `SameSite` cookie with a short lifetime.
