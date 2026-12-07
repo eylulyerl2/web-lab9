@@ -213,3 +213,342 @@ All errors have the shape `{ "error": "message" }`; a validation failure also ha
 - **Ownership**: the owner of a new book is always `req.user._id`; an `owner` in the body is ignored and can never be changed. Every book query includes the owner, so another user's book is a `404` that looks exactly like a book that does not exist.
 - **Statistics** start their aggregation pipelines with `{ $match: { owner: req.user._id } }`.
 - **Deleting an author** counts the books of **all** users, because books of other users still reference that author.
+
+## Testing Evidence
+
+All requests were sent with `curl.exe --include` in PowerShell against the running server (`npm start`), right after `npm run seed`. To keep the output short, the headers that are the same in every response (`X-Powered-By`, `Vary`, `Access-Control-Expose-Headers`, `Content-Length`, `Date`, `Connection`, `Keep-Alive`) are left out; every response also had `Access-Control-Allow-Origin: http://localhost:5173`. The headers that matter (`WWW-Authenticate`, `Location`, `ETag` where two answers are compared, the CORS headers of the preflight) are kept.
+
+The tokens and ids were read into PowerShell variables once, so they did not have to be copied by hand:
+
+```powershell
+function Login($email, $password) {
+  ([ordered]@{ email = $email; password = $password } | ConvertTo-Json -Compress |
+    curl.exe -s -X POST http://localhost:3000/api/auth/login -H "Content-Type: application/json" --data-binary "@-" |
+    ConvertFrom-Json).token
+}
+$alice = Login "alice@example.com" $pw          # $pw holds SEED_PASSWORD
+$bob   = Login "bob@example.com"   $pw
+$admin = Login "admin@example.com" $pw
+$aliceId = (curl.exe -s http://localhost:3000/api/me -H "Authorization: Bearer $alice" | ConvertFrom-Json).id
+$bobId   = (curl.exe -s http://localhost:3000/api/me -H "Authorization: Bearer $bob"   | ConvertFrom-Json).id
+$authors = curl.exe -s http://localhost:3000/api/authors -H "Authorization: Bearer $alice" | ConvertFrom-Json
+$asimov = ($authors | Where-Object name -eq "Isaac Asimov").id
+$orwell = ($authors | Where-Object name -eq "George Orwell").id
+$sagan  = ($authors | Where-Object name -eq "Carl Sagan").id
+$dune = (curl.exe -s "http://localhost:3000/api/books?q=dune" -H "Authorization: Bearer $bob" | ConvertFrom-Json).id
+```
+
+```
+aliceId=6b15a3f900a1f04d8033e9d4 bobId=6b15a3f900a1f04d8033e9d5 asimov=6b15a3f900a1f04d8033e9dd orwell=6b15a3f900a1f04d8033e9d8 sagan=6b15a3f900a1f04d8033e9db bobsDune=6b15a3f900a1f04d8033e9e3
+```
+
+### 1. Register (201, no hash in the response)
+
+```powershell
+'{"email":"carol@example.com","password":"carolpass1"}' | curl.exe -s -i -X POST http://localhost:3000/api/auth/register -H "Content-Type: application/json" --data-binary "@-"
+```
+
+```
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+
+{"email":"carol@example.com","role":"user","createdAt":"2026-12-06T18:05:46.165Z","updatedAt":"2026-12-06T18:05:46.165Z","id":"6b15a3fa680af55373d1237e"}
+```
+
+The response has `id`, `email`, `role` and the timestamps, but no `passwordHash` (and no `_id` or `__v`).
+
+### 2. Register with `"role": "admin"` in the body (201, still a normal user)
+
+```powershell
+'{"email":"dave@example.com","password":"davepass12","role":"admin"}' | curl.exe -s -i -X POST http://localhost:3000/api/auth/register -H "Content-Type: application/json" --data-binary "@-"
+```
+
+```
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+
+{"email":"dave@example.com","role":"user","createdAt":"2026-12-06T18:05:46.386Z","updatedAt":"2026-12-06T18:05:46.386Z","id":"6b15a3fa680af55373d1237f"}
+```
+
+The account is created, but `role` is `user`: the route only passes `email` and `passwordHash` to `User.create`, so nobody can make themselves an admin.
+
+### 3. Register an email that already exists, in upper case (409)
+
+```powershell
+'{"email":"CAROL@Example.com","password":"anotherpass"}' | curl.exe -s -i -X POST http://localhost:3000/api/auth/register -H "Content-Type: application/json" --data-binary "@-"
+```
+
+```
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":"An account with this email already exists."}
+```
+
+The email is lowercased by the schema, so it collides with `carol@example.com` on the unique index (`E11000`), and `translateDbError()` turns that into a 409.
+
+### 4. Register with an invalid email and a short password (400)
+
+```powershell
+'{"email":"not-an-email","password":"short"}' | curl.exe -s -i -X POST http://localhost:3000/api/auth/register -H "Content-Type: application/json" --data-binary "@-"
+```
+
+```
+HTTP/1.1 400 Bad Request
+Content-Type: application/json; charset=utf-8
+
+{"error":"Validation failed.","details":["email must be a valid email address.","password must be at least 8 characters long."]}
+```
+
+Both problems are reported at once, and nothing is hashed: the route checks both fields before calling bcrypt.
+
+### 5. Log in, email in mixed case (200)
+
+```powershell
+'{"email":"Alice@Example.COM","password":"<SEED_PASSWORD>"}' | curl.exe -s -i -X POST http://localhost:3000/api/auth/login -H "Content-Type: application/json" --data-binary "@-"
+```
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"token":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoidXNlciIsImlhdCI6MTc5NjU4MDM0NiwiZXhwIjoxNzk2NTgzOTQ2LCJzdWIiOiI2YjE1YTNmOTAwYTFmMDRkODAzM2U5ZDQifQ.25cDCB8Q-B7C2LFjH-Gbs2nC7_IDqscFh7b1ILSViNc","user":{"email":"alice@example.com","role":"user","createdAt":"2026-12-06T18:05:45.745Z","updatedAt":"2026-12-06T18:05:45.745Z","id":"6b15a3f900a1f04d8033e9d4"}}
+```
+
+`Alice@Example.COM` finds `alice@example.com` because the login lowercases the email too. The token's middle part decodes to `{"role":"user","iat":1796580346,"exp":1796583946,"sub":"6b15a3f900a1f04d8033e9d4"}`: only `sub` and `role`, plus the times, and `exp - iat = 3600` seconds (`JWT_EXPIRES_IN=1h`). This test token expired long ago.
+
+### 6. Log in with a wrong password (401)
+
+```powershell
+'{"email":"alice@example.com","password":"wrong-password"}' | curl.exe -s -i -X POST http://localhost:3000/api/auth/login -H "Content-Type: application/json" --data-binary "@-"
+```
+
+```
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+ETag: W/"26-OTedR/Wkwi+zPuUf9q69rS6nVdY"
+
+{"error":"Invalid email or password."}
+```
+
+### 7. Log in with an email that does not exist (401)
+
+```powershell
+'{"email":"nobody@example.com","password":"wrong-password"}' | curl.exe -s -i -X POST http://localhost:3000/api/auth/login -H "Content-Type: application/json" --data-binary "@-"
+```
+
+```
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+ETag: W/"26-OTedR/Wkwi+zPuUf9q69rS6nVdY"
+
+{"error":"Invalid email or password."}
+```
+
+Requests 6 and 7 are identical: same status, same `WWW-Authenticate` header, same body and therefore the same `ETag`. The response does not tell an attacker whether `nobody@example.com` has an account. The timing is the same too (reasoning question 5).
+
+### 8. `GET /api/me` with a token (200)
+
+```powershell
+curl.exe -s -i "http://localhost:3000/api/me" -H "Authorization: Bearer $alice"
+```
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"email":"alice@example.com","role":"user","createdAt":"2026-12-06T18:05:45.745Z","updatedAt":"2026-12-06T18:05:45.745Z","id":"6b15a3f900a1f04d8033e9d4"}
+```
+
+The user comes from the database (`requireAuth` loads it by the token's `sub`), not from the token itself.
+
+### 9. `GET /api/me` without a token (401)
+
+```powershell
+curl.exe -s -i "http://localhost:3000/api/me"
+```
+
+```
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+
+{"error":"Authentication required."}
+```
+
+`GET /api/books`, `/api/authors` and `/api/stats` without a token give exactly the same answer, because `requireAuth` is applied to all four prefixes.
+
+### 10. A tampered token (401)
+
+The token was produced from Alice's real token: I base64url-decoded its payload, replaced `"role":"user"` with `"role":"admin"`, encoded it again and kept the original header and signature:
+
+```powershell
+$parts = $alice.Split('.')
+# DecodePart / EncodePart: base64url <-> text with [Convert]::FromBase64String / ToBase64String
+$forged = (DecodePart $parts[1]).Replace('"role":"user"', '"role":"admin"')
+$tampered = $parts[0] + "." + (EncodePart $forged) + "." + $parts[2]
+curl.exe -s -i http://localhost:3000/api/me -H "Authorization: Bearer $tampered"
+```
+
+```
+original payload: {"role":"user","iat":1796580347,"exp":1796583947,"sub":"6b15a3f900a1f04d8033e9d4"}
+tampered payload: {"role":"admin","iat":1796580347,"exp":1796583947,"sub":"6b15a3f900a1f04d8033e9d4"}
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+
+{"error":"Authentication required."}
+```
+
+The signature was computed over the original header and payload with `JWT_SECRET`. After the change it no longer matches, so `jwt.verify` throws `JsonWebTokenError: invalid signature` and `requireAuth` answers 401. Without the secret nobody can compute a matching signature.
+
+### 11. An expired token (401)
+
+To avoid waiting an hour, I signed a token with the real secret (read from `server/.env`, never printed) whose `exp` lies 60 seconds in the past, using `jsonwebtoken` in the `server` folder:
+
+```powershell
+cd server
+$env:EVIDENCE_SUB = $aliceId
+$expired = node --env-file=.env -e "const jwt=require('jsonwebtoken');console.log(jwt.sign({role:'user'},process.env.JWT_SECRET,{algorithm:'HS256',subject:process.env.EVIDENCE_SUB,expiresIn:-60}))"
+curl.exe -s -i http://localhost:3000/api/me -H "Authorization: Bearer $expired"
+```
+
+```
+expired payload: {"role":"user","iat":1796580348,"exp":1796580288,"sub":"6b15a3f900a1f04d8033e9d4"}
+now (seconds): 1796580348
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer
+Content-Type: application/json; charset=utf-8
+
+{"error":"Authentication required."}
+```
+
+The signature is valid, but `exp` (…288) is before now (…348), so `jwt.verify` throws `TokenExpiredError: jwt expired`. The same happens to every real token one hour after login. Another way to produce one is to start the server with `JWT_EXPIRES_IN=10s`, log in and wait ten seconds.
+
+### 12a. Alice asks for Bob's book (404)
+
+```powershell
+curl.exe -s -i "http://localhost:3000/api/books/$dune" -H "Authorization: Bearer $alice"
+```
+
+```
+HTTP/1.1 404 Not Found
+Content-Type: application/json; charset=utf-8
+
+{"error":"Book with id 6b15a3f900a1f04d8033e9e3 not found."}
+```
+
+### 12b. Alice asks for an id that does not exist at all (404)
+
+```powershell
+curl.exe -s -i "http://localhost:3000/api/books/0123456789abcdef01234567" -H "Authorization: Bearer $alice"
+```
+
+```
+HTTP/1.1 404 Not Found
+Content-Type: application/json; charset=utf-8
+
+{"error":"Book with id 0123456789abcdef01234567 not found."}
+```
+
+### 12c. Bob asks for the same book (200)
+
+```powershell
+curl.exe -s -i "http://localhost:3000/api/books/$dune" -H "Authorization: Bearer $bob"
+```
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"title":"Dune","author":{"name":"Frank Herbert","id":"6b15a3f900a1f04d8033e9d9"},"owner":"6b15a3f900a1f04d8033e9d5","year":1965,"genre":"fiction","read":false,"rating":null,"tags":["sci-fi","classic"],"createdAt":"2026-12-06T18:05:45.757Z","updatedAt":"2026-12-06T18:05:45.757Z","id":"6b15a3f900a1f04d8033e9e3"}
+```
+
+The book exists (12c), but for Alice it is a 404 with the same message as an id that matches nothing (12b). The query is `Book.findOne({ _id: id, owner: req.user._id })`, so for Alice the book simply does not exist. A 403 here would confirm to Alice that the id belongs to someone.
+
+### 13. Create a book with `owner` in the body (201, the owner is the logged-in user)
+
+```powershell
+$body = [ordered]@{ title = "Pale Blue Dot"; author = $sagan; year = 1994; genre = "science"; owner = $bobId } | ConvertTo-Json -Compress
+$body | curl.exe -s -i -X POST http://localhost:3000/api/books -H "Content-Type: application/json" -H "Authorization: Bearer $alice" --data-binary "@-"
+```
+
+```
+HTTP/1.1 201 Created
+Location: /api/books/6b15a3fc680af55373d12381
+Content-Type: application/json; charset=utf-8
+
+{"title":"Pale Blue Dot","author":{"name":"Carl Sagan","id":"6b15a3f900a1f04d8033e9db"},"owner":"6b15a3f900a1f04d8033e9d4","year":1994,"genre":"science","read":false,"rating":null,"tags":[],"createdAt":"2026-12-06T18:05:48.825Z","updatedAt":"2026-12-06T18:05:48.825Z","id":"6b15a3fc680af55373d12381"}
+```
+
+The body said `owner = 6b15…e9d5` (Bob), but the saved book has `owner = 6b15…e9d4` (Alice, the user of the token). `owner` is not in `BOOK_FIELDS`, so `pickFields()` drops it, and the route adds `owner: req.user._id` itself. The same is true for `PUT` and `PATCH`, so the owner can never be changed.
+
+### 14. A normal user deletes an author (403)
+
+```powershell
+curl.exe -s -i -X DELETE "http://localhost:3000/api/authors/$asimov" -H "Authorization: Bearer $alice"
+```
+
+```
+HTTP/1.1 403 Forbidden
+Content-Type: application/json; charset=utf-8
+
+{"error":"You do not have permission to do this."}
+```
+
+Alice is authenticated (so not 401), but `requireRole('admin')` does not allow her role. There is no `WWW-Authenticate` header, because logging in again would not help.
+
+### 15a. The admin deletes an author who still has books (409)
+
+```powershell
+curl.exe -s -i -X DELETE "http://localhost:3000/api/authors/$orwell" -H "Authorization: Bearer $admin"
+```
+
+```
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":"Cannot delete \"George Orwell\": the author still has 2 book(s)."}
+```
+
+### 15b. The admin deletes an author without books (204)
+
+```powershell
+curl.exe -s -i -X DELETE "http://localhost:3000/api/authors/$asimov" -H "Authorization: Bearer $admin"
+```
+
+```
+HTTP/1.1 204 No Content
+```
+
+The same request as in 14, now with the admin's token: it passes `requireRole`, and the integrity check counts the books of **all** users before deleting.
+
+### 16a. Statistics for Alice (200)
+
+```powershell
+curl.exe -s -i "http://localhost:3000/api/stats" -H "Authorization: Bearer $alice"
+```
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"total":6,"read":4,"unread":2,"averageRating":4.3,"byGenre":{"fantasy":3,"fiction":2,"science":1}}
+```
+
+### 16b. Statistics for Bob (200)
+
+```powershell
+curl.exe -s -i "http://localhost:3000/api/stats" -H "Authorization: Bearer $bob"
+```
+
+```
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"total":4,"read":2,"unread":2,"averageRating":3.5,"byGenre":{"science":2,"fantasy":1,"fiction":1}}
+```
+
+The same URL gives different numbers for each user. Alice has her 5 seeded books plus Pale Blue Dot from request 13 (average of 5, 4, 4, 4 = 4.25, rounded to 4.3); Bob has his 4 (average of 4 and 3 = 3.5). Both pipelines start with `{ $match: { owner: req.user._id } }`, so the "Dune" and the second "The Hobbit" of Bob are not counted for Alice.
